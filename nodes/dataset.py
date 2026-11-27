@@ -11,6 +11,18 @@ copies the previews to:
     <directory>/<subdir>/<name>_0001.png          (after)
     <directory>/<subdir>/control/<name>_0001.png  (before)
 
+If the optional "caption" string input is attached and non-empty, a
+<directory>/<subdir>/<name>_0001.txt with the caption text is written next
+to the main image as well.
+
+With the "autosave" toggle enabled, the pair (and caption) is written
+directly during graph execution - no Save button press needed - so a
+queued batch is saved automatically.
+
+The "after" input is optional: without it only the "before" image is
+saved, directly as <name>_NNNN.png in the target folder (no control
+copy and no control folder is created).
+
 The numeric suffix is picked by scanning the existing files (both the main
 and the control folder) so an existing pair is never overwritten.
 """
@@ -115,6 +127,53 @@ def _next_index(folders, name):
     return max_index + 1
 
 
+def _save_pair_files(out_dir, control_dir, name, before_src, after_src=None, caption=None):
+    """Copy the sample into out_dir under a free numeric suffix.
+
+    With after_src:  before_src -> control/<stem>.png, after_src -> <stem>.png
+    Without after_src (single mode): before_src -> <stem>.png directly, no
+    control copy and the control folder is not created.
+    Optional caption -> <stem>.txt next to the main image (outside control/).
+
+    Returns (stem, index, main_dst, before_dst_or_None, caption_dst_or_None).
+    """
+    with _SAVE_LOCK:
+        single = after_src is None
+        os.makedirs(out_dir, exist_ok=True)
+        if not single:
+            os.makedirs(control_dir, exist_ok=True)
+
+        folders = [out_dir] if single else [out_dir, control_dir]
+        index = _next_index(folders, name)
+        while True:
+            stem = f"{name}_{index:04d}"
+            main_dst = os.path.join(out_dir, stem + ".png")
+            if single:
+                targets = [main_dst]
+                before_dst = None
+            else:
+                before_dst = os.path.join(control_dir, stem + ".png")
+                targets = [before_dst, main_dst]
+            if not any(os.path.exists(p) for p in targets):
+                break
+            index += 1
+
+        if single:
+            shutil.copyfile(before_src, main_dst)
+        else:
+            shutil.copyfile(before_src, before_dst)
+            shutil.copyfile(after_src, main_dst)
+
+        # Optional caption -> .txt next to the main image (outside control/).
+        caption_dst = None
+        if isinstance(caption, str) and caption.strip():
+            caption_dst = os.path.join(out_dir, stem + ".txt")
+            with open(caption_dst, "w", encoding="utf-8") as fh:
+                fh.write(caption)
+
+    return stem, index, main_dst, before_dst, caption_dst
+
+
 def _tensor_to_pil(image):
     """Convert a ComfyUI IMAGE tensor ([B,H,W,C], 0..1) to PIL."""
     if hasattr(image, "detach"):
@@ -181,9 +240,24 @@ class DatasetPairSave:
                     "tooltip": "Base file name. A _0001, _0002, ... suffix is added "
                                "automatically by scanning the target folders.",
                 }),
+                "autosave": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "When enabled, every queued run is written to the "
+                               "dataset folder immediately (no Save button press), "
+                               "which allows unattended batch saving.",
+                }),
                 "before": ("IMAGE",),
+            },
+            "optional": {
                 "after": ("IMAGE",),
-            }
+                "caption": ("STRING", {
+                    "default": "",
+                    "multiline": True,
+                    "tooltip": "Optional caption text. When connected and non-empty, "
+                               "pressing Save also writes a .txt file with the same "
+                               "name as the main image, next to it.",
+                }),
+            },
         }
 
     @classmethod
@@ -191,15 +265,54 @@ class DatasetPairSave:
         # Always refresh the temp previews on every queue.
         return float("nan")
 
-    def preview_pair(self, directory, subdir, name, before, after):
+    def preview_pair(self, directory, subdir, name, before, after=None, caption=None, autosave=False):
         temp_dir = folder_paths.get_temp_directory()
         os.makedirs(temp_dir, exist_ok=True)
 
         token = uuid.uuid4().hex[:12]
         before_info = self._write_preview(before, temp_dir, f"sa_dataset_{token}_before.png", "before")
-        after_info = self._write_preview(after, temp_dir, f"sa_dataset_{token}_after.png", "after")
+        after_info = None
+        if after is not None:
+            after_info = self._write_preview(after, temp_dir, f"sa_dataset_{token}_after.png", "after")
 
-        return {"ui": {"dataset_images": [before_info, after_info]}}
+        # Send the caption along with the previews so the frontend's Save
+        # button can pass it back to /sa_dataset/save (captured at queue
+        # time, consistent with the images). It is embedded in the image
+        # info dict as well, so it survives even if the browser runs a
+        # cached extension script that doesn't forward the "caption" ui key.
+        caption_text = str(caption or "")
+        if caption_text:
+            before_info["caption"] = caption_text
+
+        ui = {
+            "dataset_images": [info for info in (before_info, after_info) if info],
+            "caption": caption_text,
+        }
+
+        if autosave:
+            try:
+                base_dir = _resolve_base_directory(directory)
+                subdir_parts = _normalize_subdir_parts(subdir)
+                safe_name = _sanitize_name(name)
+                out_dir = os.path.join(base_dir, *subdir_parts)
+                control_dir = os.path.join(out_dir, "control")
+                stem, index, main_dst, before_dst, caption_dst = _save_pair_files(
+                    out_dir, control_dir, safe_name,
+                    os.path.join(temp_dir, before_info["filename"]),
+                    after_src=os.path.join(temp_dir, after_info["filename"]) if after_info else None,
+                    caption=caption,
+                )
+                ui["autosave_result"] = {
+                    "name": stem,
+                    "directory": base_dir,
+                    "after": _relative_display_path(main_dst, base_dir),
+                    "before": _relative_display_path(before_dst, base_dir) if before_dst else None,
+                    "caption": _relative_display_path(caption_dst, base_dir) if caption_dst else None,
+                }
+            except Exception as exc:
+                ui["autosave_error"] = str(exc)
+
+        return {"ui": ui}
 
     @staticmethod
     def _write_preview(image, temp_dir, filename, role):
@@ -222,8 +335,12 @@ async def sa_dataset_save(request):
             "subdir": "...",
             "name": "...",
             "before": {"filename": "...", "subfolder": "", "type": "temp"},
-            "after":  {"filename": "...", "subfolder": "", "type": "temp"}
+            "after":  {"filename": "...", "subfolder": "", "type": "temp"},
+            "caption": "optional caption text (written as <name>.txt)"
         }
+
+    "after" is optional: without it only the "before" image is saved,
+    directly as <name>.png in the target folder (no control copy).
     """
     try:
         data = await request.json()
@@ -232,7 +349,8 @@ async def sa_dataset_save(request):
 
     try:
         before_src = _resolve_temp_preview(data.get("before"))
-        after_src = _resolve_temp_preview(data.get("after"))
+        after_info = data.get("after")
+        after_src = _resolve_temp_preview(after_info) if after_info else None
 
         base_dir = _resolve_base_directory(data.get("directory"))
         subdir_parts = _normalize_subdir_parts(data.get("subdir"))
@@ -241,30 +359,32 @@ async def sa_dataset_save(request):
         out_dir = os.path.join(base_dir, *subdir_parts)
         control_dir = os.path.join(out_dir, "control")
 
-        with _SAVE_LOCK:
-            os.makedirs(out_dir, exist_ok=True)
-            os.makedirs(control_dir, exist_ok=True)
+        # Caption sent as a top-level field by the current frontend; also
+        # accept it embedded in the "before" image info (older/cached
+        # frontend scripts forward that dict untouched).
+        caption = data.get("caption")
+        if not (isinstance(caption, str) and caption.strip()):
+            before_info = data.get("before")
+            if isinstance(before_info, dict):
+                caption = before_info.get("caption")
 
-            index = _next_index([out_dir, control_dir], name)
-            while True:
-                stem = f"{name}_{index:04d}"
-                after_dst = os.path.join(out_dir, stem + ".png")
-                before_dst = os.path.join(control_dir, stem + ".png")
-                if not os.path.exists(after_dst) and not os.path.exists(before_dst):
-                    break
-                index += 1
+        stem, index, main_dst, before_dst, caption_dst = _save_pair_files(
+            out_dir, control_dir, name, before_src, after_src=after_src,
+            caption=caption)
 
-            shutil.copyfile(before_src, before_dst)
-            shutil.copyfile(after_src, after_dst)
-
-        return web.json_response({
+        response = {
             "success": True,
             "name": stem,
             "index": index,
             "directory": base_dir,
-            "after": _relative_display_path(after_dst, base_dir),
-            "before": _relative_display_path(before_dst, base_dir),
-        })
+            "after": _relative_display_path(main_dst, base_dir),
+            "single": after_src is None,
+        }
+        if before_dst:
+            response["before"] = _relative_display_path(before_dst, base_dir)
+        if caption_dst:
+            response["caption"] = _relative_display_path(caption_dst, base_dir)
+        return web.json_response(response)
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=400)
 

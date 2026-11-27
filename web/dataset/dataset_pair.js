@@ -151,6 +151,14 @@ app.registerExtension({
                 pane.img.src = url;
             };
 
+            node.clearDatasetPreview = (pane) => {
+                if (!pane) return;
+                pane.img.removeAttribute('src');
+                pane.img.style.display = 'none';
+                pane.placeholder.textContent = 'no image yet';
+                pane.placeholder.style.display = '';
+            };
+
             // Let the preview area follow the node height.
             node.syncDatasetPanel = () => {
                 const offset = node.datasetWidget?.last_y || FALLBACK_OFFSET;
@@ -175,7 +183,7 @@ app.registerExtension({
 
             saveBtn.addEventListener('click', async () => {
                 const pair = node.datasetPair;
-                if (!pair?.before?.filename || !pair?.after?.filename) {
+                if (!pair?.before?.filename) {
                     node.setDatasetStatus('Nothing to save - queue the graph first.', 'error');
                     return;
                 }
@@ -193,7 +201,8 @@ app.registerExtension({
                             subdir: widgetValue('subdir'),
                             name: widgetValue('name'),
                             before: pair.before,
-                            after: pair.after,
+                            after: pair.after ?? null,
+                            caption: typeof pair.caption === 'string' ? pair.caption : '',
                         }),
                     });
 
@@ -204,7 +213,9 @@ app.registerExtension({
                     }
 
                     node.setDatasetStatus(
-                        `Saved ${data.name}  ->  ${data.after}  +  ${data.before}`,
+                        `Saved ${data.name}  ->  ${data.after}` +
+                        (data.before ? `  +  ${data.before}` : '') +
+                        (data.caption ? `  +  ${data.caption}` : ''),
                         'success'
                     );
                 } catch (err) {
@@ -224,18 +235,41 @@ app.registerExtension({
             originalOnExecuted?.apply(this, arguments);
 
             const imgs = message?.dataset_images;
-            if (!Array.isArray(imgs) || imgs.length < 2) return;
+            if (!Array.isArray(imgs) || imgs.length === 0) return;
 
             const before = imgs.find((i) => i?.role === 'before') || imgs[0];
-            const after = imgs.find((i) => i?.role === 'after') || imgs[1];
-            if (!before?.filename || !after?.filename) return;
+            const after = imgs.find((i) => i?.role === 'after') || null;
+            if (!before?.filename) return;
 
-            this.datasetPair = { before, after };
+            this.datasetPair = {
+                before,
+                after: after?.filename ? after : null,
+                caption: (typeof message.caption === 'string' && message.caption)
+                    ? message.caption
+                    : (typeof before.caption === 'string' ? before.caption : ''),
+            };
             const bust = Date.now();
             this.setDatasetPreview?.(this.beforePreview, before, `${bust}_b`);
-            this.setDatasetPreview?.(this.afterPreview, after, `${bust}_a`);
+            if (after?.filename) {
+                this.setDatasetPreview?.(this.afterPreview, after, `${bust}_a`);
+            } else {
+                this.clearDatasetPreview?.(this.afterPreview);
+            }
             if (this.datasetSaveBtn) this.datasetSaveBtn.disabled = false;
-            this.setDatasetStatus?.('Pair previewed. Press Save to write it to the dataset.');
+
+            if (message.autosave_error) {
+                this.setDatasetStatus?.(`Auto-save failed: ${message.autosave_error}`, 'error');
+            } else if (message.autosave_result) {
+                const res = message.autosave_result;
+                this.setDatasetStatus?.(
+                    `Auto-saved ${res.name}  ->  ${res.after}` +
+                    (res.before ? `  +  ${res.before}` : '') +
+                    (res.caption ? `  +  ${res.caption}` : ''),
+                    'success'
+                );
+            } else {
+                this.setDatasetStatus?.('Previewed. Press Save to write it to the dataset.');
+            }
         };
 
         // Keep the panel height in sync on every redraw (size changes that

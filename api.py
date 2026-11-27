@@ -322,6 +322,37 @@ async def open_input_dir(request) -> web.Response:
         return web.json_response({"error": str(e)}, status=500)
 
 
+def _read_video_metadata_tags(file_path):
+    """Read container-level metadata tags from a video file.
+
+    Uses PyAV first (no PATH dependency - ffprobe is not always installed),
+    falls back to ffprobe if PyAV is unavailable or fails.
+    """
+    # Primary: PyAV (bundled with ComfyUI deps)
+    try:
+        import av
+        with av.open(file_path) as container:
+            tags = dict(container.metadata or {})
+            if tags:
+                return tags
+    except Exception as e:
+        print(f"[PowerLoadVideo] PyAV metadata read failed for '{file_path}': {e}")
+
+    # Fallback: ffprobe
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-show_format", "-print_format", "json", file_path],
+            capture_output=True, text=True, timeout=5
+        )
+        if result.returncode == 0:
+            probe = json.loads(result.stdout)
+            return probe.get("format", {}).get("tags", {}) or {}
+    except Exception as e:
+        print(f"[PowerLoadVideo] ffprobe metadata read failed for '{file_path}': {e}")
+
+    return {}
+
+
 @PromptServer.instance.routes.post("/power_load_video/check_workflow")
 async def check_video_workflow(request) -> web.Response:
     try:
@@ -336,36 +367,26 @@ async def check_video_workflow(request) -> web.Response:
         if not os.path.isfile(file_path):
             return web.json_response({"has_workflow": False})
 
-        # Extract metadata via ffprobe/ffmpeg
-        try:
-            result = subprocess.run(
-                ["ffprobe", "-show_format", "-print_format", "json", file_path],
-                capture_output=True, text=True, timeout=5
-            )
-            if result.returncode == 0:
-                probe = json.loads(result.stdout)
-                tags = probe.get("format", {}).get("tags", {})
+        tags = _read_video_metadata_tags(file_path)
 
-                workflow = None
-                # Check for 'workflow' tag (VHS VideoCombine)
-                if "workflow" in tags:
-                    try:
-                        workflow = json.loads(tags["workflow"])
-                    except (json.JSONDecodeError, TypeError):
-                        pass
+        workflow = None
+        # Check for 'workflow' tag (VHS VideoCombine)
+        if "workflow" in tags:
+            try:
+                workflow = json.loads(tags["workflow"])
+            except (json.JSONDecodeError, TypeError):
+                pass
 
-                # Check for 'prompt' tag and reconstruct workflow
-                if workflow is None and "prompt" in tags:
-                    try:
-                        prompt = json.loads(tags["prompt"])
-                        workflow = {"prompt": prompt}
-                    except (json.JSONDecodeError, TypeError):
-                        pass
+        # Check for 'prompt' tag and reconstruct workflow
+        if workflow is None and "prompt" in tags:
+            try:
+                prompt = json.loads(tags["prompt"])
+                workflow = {"prompt": prompt}
+            except (json.JSONDecodeError, TypeError):
+                pass
 
-                if workflow is not None:
-                    return web.json_response({"has_workflow": True, "workflow": workflow})
-        except Exception:
-            pass
+        if workflow is not None:
+            return web.json_response({"has_workflow": True, "workflow": workflow})
 
         return web.json_response({"has_workflow": False})
     except Exception as e:

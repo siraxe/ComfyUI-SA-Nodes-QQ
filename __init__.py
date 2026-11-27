@@ -119,7 +119,6 @@ def register_web_async_routes(server):
         server.app.add_routes(
             [web.static("/web_async", _WEB_ASYNC_DIR, append_version=True)]
         )
-        print(f"[SA-Nodes-QQ] Registered /web_async route pointing to: {_WEB_ASYNC_DIR}")
     except Exception as e:
         print(f"[SA-Nodes-QQ] Error adding static route for web_async: {e}")
 

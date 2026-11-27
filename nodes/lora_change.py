@@ -14,8 +14,14 @@ class LoraReduceRank:
                 {
                     "lora_name": (folder_paths.get_filename_list("loras"), {"tooltip": "The name of the LoRA."}),
                     "new_rank": ("INT", {"default": 8, "min": 1, "max": 4096, "step": 1, "tooltip": "The new rank to resize the LoRA. Acts as max rank when using dynamic_method."}),
-                    "dynamic_method": (["disabled", "sv_ratio", "sv_cumulative", "sv_fro"], {"default": "disabled", "tooltip": "Method to use for dynamically determining new alphas and dims"}),
-                    "dynamic_param": ("FLOAT", {"default": 0.2, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "Method to use for dynamically determining new alphas and dims"}),
+                    "dynamic_method": (["disabled", "sv_ratio", "sv_cumulative", "sv_fro", "sv_knee"], {"default": "disabled", "tooltip": "Method to use for dynamically determining new alphas and dims. sv_knee finds the elbow point in the singular value curve."}),
+                    "dynamic_param": ("FLOAT", {"default": 0.2, "min": 0.0, "max": 2.0, "step": 0.01, "tooltip": "Parameter for dynamic methods. For sv_knee: sensitivity (1.0=standard knee, <1.0=more aggressive/lower rank, >1.0=more conservative)."}),
+                    "rank_floor": ("INT", {"default": 1, "min": 1, "max": 4096, "step": 1, "tooltip": "Dynamic methods never reduce a module below this rank. Set 4-8 to preserve minimum signal in near-empty tensors."}),
+                    "min_sv_ratio": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.001, "tooltip": "Noise floor: zero singular values below this ratio of the max. 0 = off. Try 0.01-0.05 to strip low-magnitude tail noise."}),
+                    "category_mode": (["disabled", "include", "exclude"], {"default": "disabled", "tooltip": "Drop entire modules by layer category (pruning). include = keep ONLY these categories, exclude = drop these. Categories: attn, mlp, adaln, final, tr, patch, other."}),
+                    "categories": ("STRING", {"default": "", "tooltip": "Comma-separated categories for category_mode. E.g. 'mlp' or 'adaln,final'. Categories: attn, mlp, adaln, final, tr, patch, other."}),
+                    "rank_multipliers": ("STRING", {"default": "", "tooltip": "Per-category rank scaling, comma-separated CAT=VALUE pairs. E.g. 'mlp=0.5, adaln=0.25' compresses those harder while attn keeps full rank."}),
+                    "alpha_scale": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 10.0, "step": 0.01, "tooltip": "Multiplies every output alpha (bakes a strength change into the file). 0.5 = half strength, 2.0 = double. Applied uniformly to resized AND untouched passthrough modules."}),
                     "output_dtype": (["match_original", "fp16", "bf16", "fp32"], {"default": "match_original", "tooltip": "Data type to save the LoRA as."}),
                     "verbose": ("BOOLEAN", {"default": True}),
                 },
@@ -29,10 +35,38 @@ class LoraReduceRank:
 
     CATEGORY = "QQ/lora"
 
-    def save(self, lora_name, new_rank, output_dtype, dynamic_method, dynamic_param, verbose):
+    def save(self, lora_name, new_rank, dynamic_method, dynamic_param, rank_floor, min_sv_ratio, category_mode, categories, rank_multipliers, alpha_scale, output_dtype, verbose):
 
         lora_path = folder_paths.get_full_path("loras", lora_name)
         lora_sd, metadata = comfy.utils.load_torch_file(lora_path, return_metadata=True)
+
+        # ── Parse category filter ──
+        category_filter = None
+        if category_mode != "disabled":
+            requested = {c.strip().lower() for c in categories.split(",") if c.strip()}
+            unknown = requested - set(lora_nodes.ALL_CATEGORIES)
+            if unknown:
+                print(f"WARNING: unknown categories {sorted(unknown)}; allowed: {lora_nodes.ALL_CATEGORIES}")
+            requested &= set(lora_nodes.ALL_CATEGORIES)
+            if not requested:
+                print("WARNING: category filter resolved to empty set — ignoring filter")
+            else:
+                category_filter = requested
+
+        # ── Parse per-category rank multipliers ──
+        multipliers = {}
+        for part in rank_multipliers.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if "=" not in part:
+                print(f"WARNING: ignoring malformed multiplier {part!r} (expected CAT=VALUE)")
+                continue
+            cat, val = part.split("=", 1)
+            try:
+                multipliers[cat.strip().lower()] = float(val)
+            except ValueError:
+                print(f"WARNING: ignoring non-numeric multiplier value {part!r}")
 
         if output_dtype == "fp16":
             save_dtype = torch.float16
@@ -44,8 +78,8 @@ class LoraReduceRank:
             first_weight_key = next(k for k in lora_sd if k.endswith(".weight") and isinstance(lora_sd[k], torch.Tensor))
             save_dtype = lora_sd[first_weight_key].dtype
 
-        # Note: resize_lora_model is defined in lora_nodes.py; this class copy is for organization only.
-        # Import lazily to avoid circular imports if needed.
+        # resize machinery lives in lora_nodes.py (kept in sync with KJNodes + resize_lora.py extras)
+        from . import lora_nodes
         from .lora_nodes import resize_lora_model, device  # type: ignore
 
         new_lora_sd = {}
@@ -53,20 +87,26 @@ class LoraReduceRank:
             new_lora_sd[k.replace(".default", "")] = v
         del lora_sd
         print("Resizing Lora...")
-        output_sd, old_dim, new_alpha, rank_list = resize_lora_model(new_lora_sd, new_rank, save_dtype, device, dynamic_method, dynamic_param, verbose)
+        output_sd, old_dim, new_alpha, rank_list = resize_lora_model(
+            new_lora_sd, new_rank, save_dtype, device, dynamic_method, dynamic_param, verbose,
+            category_filter=category_filter, category_mode=category_mode,
+            rank_multipliers=multipliers, min_sv_ratio=min_sv_ratio, rank_floor=rank_floor,
+            alpha_scale=alpha_scale,
+        )
 
         # update metadata
         if metadata is None:
             metadata = {}
 
         comment = metadata.get("ss_training_comment", "")
+        alpha_note = f"alpha scaled x{alpha_scale:g}; " if alpha_scale != 1.0 else ""
 
         if dynamic_method == "disabled":
-            metadata["ss_training_comment"] = f"dimension is resized from {old_dim} to {new_rank}; {comment}"
+            metadata["ss_training_comment"] = f"{alpha_note}dimension is resized from {old_dim} to {new_rank}; {comment}"
             metadata["ss_network_dim"] = str(new_rank)
             metadata["ss_network_alpha"] = str(new_alpha)
         else:
-            metadata["ss_training_comment"] = f"Dynamic resize with {dynamic_method}: {dynamic_param} from {old_dim}; {comment}"
+            metadata["ss_training_comment"] = f"{alpha_note}Dynamic resize with {dynamic_method}: {dynamic_param} from {old_dim}; {comment}"
             metadata["ss_network_dim"] = "Dynamic"
             metadata["ss_network_alpha"] = "Dynamic"
 

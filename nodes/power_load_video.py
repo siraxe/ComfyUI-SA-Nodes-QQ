@@ -52,7 +52,21 @@ def _find_ffmpeg():
         p = os.path.abspath(os.path.join(os.path.dirname(__file__), rel))
         if os.path.isfile(p):
             candidates.append(p)
-    return candidates[0] if candidates else "ffmpeg"
+    # Fall back to the binary bundled with imageio_ffmpeg (e.g. ComfyUI
+    # portable installs often have no ffmpeg on PATH at all).
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+        path = get_ffmpeg_exe()
+        if path and os.path.isfile(path):
+            candidates.append(path)
+    except Exception:
+        pass
+    if candidates:
+        return candidates[0]
+    # Prefer a search against the full system PATH over a bare "ffmpeg" that
+    # only works when ComfyUI was started from a shell that has it on PATH.
+    import shutil
+    return shutil.which("ffmpeg") or "ffmpeg"
 
 
 def _to_float(val, default):

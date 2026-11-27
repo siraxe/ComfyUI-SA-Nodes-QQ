@@ -43,11 +43,9 @@ app.registerExtension({
      * instead of default Load Video nodes
      */
     async setup() {
-        // Check if overwrite drag and drop is enabled
-        const overwriteDragAndDrop = app.ui.settings.getSettingValue('SA-Nodes.overwriteDragAndDrop');
-        if (!overwriteDragAndDrop) {
-            return;
-        }
+        // NOTE: The 'overwriteDragAndDrop' setting is checked inside handleDrop
+        // (per-drop), NOT here. Checking it here once meant listeners were never
+        // attached if the setting was enabled after ComfyUI started.
         // Get the canvas element - try multiple approaches
         let canvas = null;
 
@@ -260,6 +258,16 @@ app.registerExtension({
         };
 
         /**
+         * Check if a file is a video type.
+         * Windows often reports an empty MIME type for dragged .mkv/.mov files,
+         * so fall back to the file extension.
+         */
+        const isVideoFile = (file) => {
+            if (file.type && file.type.startsWith('video/')) return true;
+            return /\.(mp4|mkv|webm|mov|avi|m4v|mpg|mpeg|ts)$/i.test(file.name || '');
+        };
+
+        /**
          * Check if a point is inside a node's bounding box
          */
         const isPointInNode = (pointX, pointY, node) => {
@@ -396,6 +404,13 @@ app.registerExtension({
         };
 
         const handleDrop = async (e) => {
+            // Check the setting at drop-time so toggling it takes effect immediately
+            const overwriteDragAndDrop = app.ui.settings.getSettingValue('SA-Nodes.overwriteDragAndDrop');
+            if (!overwriteDragAndDrop) {
+                // Setting off - let ComfyUI's default drop handler run (no preventDefault)
+                return;
+            }
+
             e.preventDefault();
             e.stopPropagation();
 
@@ -481,8 +496,8 @@ app.registerExtension({
                 return;
             }
 
-            // Check if it's a video file
-            if (!file.type.startsWith('video/')) {
+            // Check if it's a video file (MIME type or extension fallback)
+            if (!isVideoFile(file)) {
                 return;
             }
 
@@ -518,6 +533,7 @@ app.registerExtension({
                             }
                         }
                     } catch (err) {
+                        console.warn('[PowerLoadVideo] check_workflow request failed:', err);
                     }
 
                     if (embeddedWorkflow) {
