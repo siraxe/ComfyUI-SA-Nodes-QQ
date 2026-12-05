@@ -526,91 +526,6 @@ class WanVideoFlowmapDistortion:
         return distorted_bhwc
 
 
-class LoadImageExtra:
-    """
-    Same as core Load Image, but also outputs the selected image's
-    filename without extension as a STRING (output "name").
-    """
-
-    @classmethod
-    def INPUT_TYPES(s):
-        input_dir = folder_paths.get_input_directory()
-        files = [f for f in os.listdir(input_dir) if os.path.isfile(os.path.join(input_dir, f))]
-        files = folder_paths.filter_files_content_types(files, ["image"])
-        return {"required":
-                    {"image": (sorted(files), {"image_upload": True})},
-                }
-
-    CATEGORY = "image"
-    RETURN_TYPES = ("IMAGE", "MASK", IO.STRING)
-    RETURN_NAMES = ("IMAGE", "MASK", "name")
-    FUNCTION = "load_image"
-
-    def load_image(self, image):
-        image_path = folder_paths.get_annotated_filepath(image)
-
-        dtype = comfy.model_management.intermediate_dtype()
-        device = comfy.model_management.intermediate_device()
-
-        components = InputImpl.VideoFromFile(image_path).get_components()
-        if components.images.shape[0] > 0:
-            out_image = components.images.to(device=device, dtype=dtype)
-            out_mask = (1.0 - components.alpha[..., -1]).to(device=device, dtype=dtype) if components.alpha is not None else torch.zeros((components.images.shape[0], 64, 64), dtype=dtype, device=device)
-        else:
-            # This code is left here to handle animated webp which pyav does not support loading
-            img = node_helpers.pillow(Image.open, image_path)
-
-            output_images = []
-            output_masks = []
-            w, h = None, None
-
-            for i in ImageSequence.Iterator(img):
-                i = node_helpers.pillow(ImageOps.exif_transpose, i)
-
-                im = i.convert("RGB")
-
-                if len(output_images) == 0:
-                    w = im.size[0]
-                    h = im.size[1]
-
-                if im.size[0] != w or im.size[1] != h:
-                    continue
-
-                im = np.array(im).astype(np.float32) / 255.0
-                im = torch.from_numpy(im)[None,]
-                if 'A' in i.getbands():
-                    mask = np.array(i.getchannel('A')).astype(np.float32) / 255.0
-                    mask = 1. - torch.from_numpy(mask)
-                else:
-                    mask = torch.zeros((64, 64), dtype=torch.float32, device="cpu")
-                output_images.append(im.to(dtype=dtype))
-                output_masks.append(mask.unsqueeze(0).to(dtype=dtype))
-
-            out_image = torch.cat(output_images, dim=0)
-            out_mask = torch.cat(output_masks, dim=0)
-
-            out_image = out_image.to(device=device, dtype=dtype)
-            out_mask = out_mask.to(device=device, dtype=dtype)
-
-        name = os.path.splitext(os.path.basename(image))[0]
-        return (out_image, out_mask, name)
-
-    @classmethod
-    def IS_CHANGED(s, image):
-        image_path = folder_paths.get_annotated_filepath(image)
-        m = hashlib.sha256()
-        with open(image_path, 'rb') as f:
-            m.update(f.read())
-        return m.digest().hex()
-
-    @classmethod
-    def VALIDATE_INPUTS(s, image):
-        if not folder_paths.exists_annotated_filepath(image):
-            return "Invalid image file: {}".format(image)
-
-        return True
-
-
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif"}
 
 
@@ -1071,19 +986,92 @@ class PowerImageGrid:
         }
 
 
+class ConcatBorders:
+    """
+    Adds borders to an image, splitting the added amount evenly between
+    both sides. `add_heigh` / `add_width` are the TOTAL extra pixels;
+    each is divided by 2 and padded to top+bottom / left+right.
+    Borders are filled with a solid gray color: `fill` is a percentage
+    from 0 (black) to 100 (white), default 40%.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "image": ("IMAGE",),
+                "add_heigh": ("INT", {
+                    "default": 0,
+                    "min": 0,
+                    "max": 2048,
+                    "step": 32,
+                }),
+                "add_width": ("INT", {
+                    "default": 0,
+                    "min": 0,
+                    "max": 2048,
+                    "step": 32,
+                }),
+                "fill": ("INT", {
+                    "default": 40,
+                    "min": 0,
+                    "max": 100,
+                    "step": 1,
+                    "display": "slider",
+                }),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE",)
+    FUNCTION = "add_borders"
+    CATEGORY = "image"
+
+    def add_borders(self, image, add_heigh, add_width, fill):
+        imgs = image
+        fill_val = min(1.0, max(0.0, int(fill) / 100.0))
+        outputs = []
+        for i in range(imgs.shape[0]):
+            img = imgs[i]  # HWC
+
+            # Split total padding evenly between both sides.
+            # Odd totals: extra pixel goes to the bottom/right side.
+            pad_h = int(add_heigh)
+            pad_w = int(add_width)
+            if pad_h < 0:
+                pad_h = 0
+            if pad_w < 0:
+                pad_w = 0
+            top = pad_h // 2
+            bottom = pad_h - top
+            left = pad_w // 2
+            right = pad_w - left
+
+            if top > 0 or bottom > 0 or left > 0 or right > 0:
+                img = F.pad(
+                    img.permute(2, 0, 1),  # CHW for F.pad
+                    (left, right, top, bottom),
+                    mode="constant",
+                    value=fill_val,
+                ).permute(1, 2, 0)  # back to HWC
+
+            outputs.append(img)
+
+        return (torch.stack(outputs, dim=0),)
+
+
 # Node registration
 NODE_CLASS_MAPPINGS = {
     "WanVideoMotionToFlowmap": WanVideoMotionToFlowmap,
     "WanVideoFlowmapDistortion": WanVideoFlowmapDistortion,
-    "LoadImageExtra": LoadImageExtra,
     "LoadImagePair_FromPath": LoadImagePair_FromPath,
     "PowerImageGrid": PowerImageGrid,
+    "ConcatBorders": ConcatBorders,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "WanVideoMotionToFlowmap": "Wan Video Motion to Flowmap",
     "WanVideoFlowmapDistortion": "Wan Video Flowmap Distortion",
-    "LoadImageExtra": "Load Image Extra",
     "LoadImagePair_FromPath": "Load Image Pair From Path",
     "PowerImageGrid": "Power Image Grid",
+    "ConcatBorders": "Concat Borders",
 }

@@ -1,0 +1,338 @@
+/* Load Image 2 (QQ) - Nodes 2.0 style image picker rendered in classic mode. */
+
+.qq-image-picker,
+.qq-image-picker * {
+    box-sizing: border-box;
+}
+
+.qq-image-picker {
+    width: 100%;
+    height: 100%;
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--input-text, #ddd);
+}
+
+/* ---------------------------------------------------------------- field */
+
+.qq-image-picker__field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+    padding: 0 4px;
+    border: 1px solid var(--border-color, #4e4e4e);
+    border-radius: 6px;
+    background: var(--comfy-input-bg, #232323);
+    color: var(--input-text, #ddd);
+    cursor: pointer;
+    user-select: none;
+    outline: none;
+    transition: border-color 0.1s ease, background-color 0.1s ease;
+}
+
+.qq-image-picker__field:hover {
+    border-color: var(--descrip-text, #999);
+    background: var(--comfy-menu-secondary-bg, #2a2a2a);
+}
+
+.qq-image-picker__field.is-disabled {
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+.qq-image-picker__field:focus-visible {
+    border-color: var(--p-primary-color, #4f8edc);
+}
+
+.qq-image-picker__field.is-drop-target {
+    border-color: var(--p-primary-color, #4f8edc);
+    border-style: dashed;
+}
+
+.qq-image-picker__thumb {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    overflow: hidden;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--descrip-text, #999);
+}
+
+.qq-image-picker__thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.qq-image-picker__thumb svg {
+    width: 15px;
+    height: 15px;
+}
+
+.qq-image-picker__name {
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.qq-image-picker__name--empty {
+    color: var(--descrip-text, #888);
+}
+
+/* Previous / next image arrows inside the field */
+.qq-image-picker__nav {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--descrip-text, #999);
+    font-family: inherit;
+    font-size: 10px;
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.qq-image-picker__nav:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--fg-color, #fff);
+}
+
+.qq-image-picker__nav:active {
+    transform: scale(0.92);
+}
+
+/* ---------------------------------------------------------------- panel */
+
+.qq-image-picker__panel {
+    position: fixed;
+    z-index: 10000;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border-color, #4e4e4e);
+    border-radius: 8px;
+    background: var(--comfy-menu-bg, #202020);
+    color: var(--fg-color, #eee);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    overflow: hidden;
+}
+
+.qq-image-picker__toolbar {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    padding: 8px;
+    border-bottom: 1px solid var(--border-color, #3a3a3a);
+}
+
+.qq-image-picker__search {
+    flex: 1 1 130px;
+    min-width: 110px;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--border-color, #4e4e4e);
+    border-radius: 5px;
+    background: var(--comfy-input-bg, #232323);
+    color: var(--input-text, #ddd);
+    font-family: inherit;
+    font-size: 12px;
+    outline: none;
+}
+
+.qq-image-picker__search:focus {
+    border-color: var(--p-primary-color, #4f8edc);
+}
+
+.qq-image-picker__select,
+.qq-image-picker__icon-btn,
+.qq-image-picker__upload {
+    height: 28px;
+    border: 1px solid var(--border-color, #4e4e4e);
+    border-radius: 5px;
+    background: var(--comfy-input-bg, #232323);
+    color: var(--input-text, #ddd);
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+
+.qq-image-picker__select {
+    padding: 0 4px;
+    max-width: 128px;
+}
+
+.qq-image-picker__icon-btn {
+    width: 28px;
+    padding: 0;
+    font-size: 14px;
+    line-height: 1;
+}
+
+.qq-image-picker__upload {
+    padding: 0 10px;
+    border-color: var(--p-primary-color, #4f8edc);
+    background: var(--p-primary-color, #4f8edc);
+    color: #fff;
+    font-weight: 600;
+}
+
+.qq-image-picker__select:hover,
+.qq-image-picker__icon-btn:hover {
+    background: var(--comfy-menu-secondary-bg, #2f2f2f);
+    border-color: var(--descrip-text, #999);
+}
+
+.qq-image-picker__upload:hover {
+    filter: brightness(1.1);
+}
+
+.qq-image-picker__status {
+    flex: 0 0 auto;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-color, #3a3a3a);
+    color: var(--descrip-text, #999);
+    font-size: 12px;
+}
+
+.qq-image-picker__status.is-error {
+    color: var(--error-text, #e45b5b);
+}
+
+/* ----------------------------------------------------------------- list */
+
+.qq-image-picker__list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px;
+}
+
+.qq-image-picker__list--grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    align-content: start;
+}
+
+.qq-image-picker__list--list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.qq-image-picker__item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 4px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--fg-color, #ddd);
+    font-family: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.qq-image-picker__list--grid .qq-image-picker__item-thumb {
+    display: flex;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--descrip-text, #999);
+}
+
+.qq-image-picker__list--grid .qq-image-picker__item-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.qq-image-picker__list--list .qq-image-picker__item {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px;
+}
+
+.qq-image-picker__list--list .qq-image-picker__item-thumb {
+    display: flex;
+    flex: 0 0 auto;
+    width: 32px;
+    height: 32px;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--descrip-text, #999);
+}
+
+.qq-image-picker__list--list .qq-image-picker__item-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.qq-image-picker__item-thumb svg {
+    width: 16px;
+    height: 16px;
+}
+
+.qq-image-picker__item-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.qq-image-picker__list--list .qq-image-picker__item-name {
+    flex: 1 1 auto;
+}
+
+.qq-image-picker__item:hover {
+    border-color: var(--border-color, #4e4e4e);
+    background: var(--comfy-menu-secondary-bg, #2a2a2a);
+}
+
+.qq-image-picker__item.is-selected {
+    border-color: var(--p-primary-color, #4f8edc);
+    background: rgba(79, 142, 220, 0.14);
+}
+
+.qq-image-picker__item.is-missing {
+    border-color: var(--error-text, #e45b5b);
+}
+
+.qq-image-picker__item.is-missing .qq-image-picker__item-name {
+    color: var(--error-text, #e45b5b);
+}
+
+.qq-image-picker__empty {
+    flex: 1 1 auto;
+    padding: 24px 12px;
+    color: var(--descrip-text, #888);
+    font-size: 12px;
+    text-align: center;
+}

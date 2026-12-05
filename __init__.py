@@ -29,7 +29,9 @@ from .nodes.draw_image import *
 
 from .nodes.image_nodes import *
 from .nodes.image_nodes_extra import *
+from .nodes.image_load_2 import *
 from .nodes.image_to_video import *
+from .nodes.img_test import *
 from .nodes.video_nodes_extra import *
 from .nodes.video_experimental import *
 from .nodes.wan_first_middle_last import *
@@ -106,45 +108,13 @@ __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
 
 WEB_DIRECTORY = "./web"
 
-# Add static path for web_async - define BEFORE using
+# protovis / svg-path-properties / marked / purify, loaded on demand by the
+# spline editor and graph draw extensions. web_async sits next to web/, so the
+# automatic /extensions/ static route does not cover it.
 from aiohttp import web
 from pathlib import Path
-
-# Store the directory path for later use
-_WEB_ASYNC_DIR = str((Path(__file__).parent.absolute() / "web_async").as_posix())
-
-def register_web_async_routes(server):
-    """Register static routes for web_async - called by ComfyUI's extension system."""
-    try:
-        server.app.add_routes(
-            [web.static("/web_async", _WEB_ASYNC_DIR, append_version=True)]
-        )
-    except Exception as e:
-        print(f"[SA-Nodes-QQ] Error adding static route for web_async: {e}")
-
-# Register the route registration function with ComfyUI's extension system
 from server import PromptServer
 
-# Use the proper ComfyUI extension point - this runs when server starts
-if hasattr(PromptServer, 'instance') and PromptServer.instance is not None:
-    # Server already running (dev mode), register immediately
-    register_web_async_routes(PromptServer.instance)
-else:
-    # Store for later registration - ComfyUI will call our function via the extension system
-    # We need to monkey-patch or use a different approach
-    import threading
-
-    def wait_for_server_and_register():
-        """Wait for PromptServer.instance to be available, then register routes."""
-        import time
-        for _ in range(30):  # Wait up to 30 seconds
-            time.sleep(0.5)
-            if hasattr(PromptServer, 'instance') and PromptServer.instance is not None:
-                try:
-                    register_web_async_routes(PromptServer.instance)
-                    return
-                except Exception as e:
-                    print(f"[SA-Nodes-QQ] Waiting for server... error: {e}")
-        print("[SA-Nodes-QQ] Failed to register web_async routes - server not ready")
-
-    threading.Thread(target=wait_for_server_and_register, daemon=True).start()
+PromptServer.instance.app.add_routes([
+    web.static("/web_async", (Path(__file__).parent.absolute() / "web_async").as_posix(), append_version=True)
+])
