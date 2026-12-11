@@ -95,6 +95,13 @@ function showLoraPicker(event, callback, node = null, logTag = "PowerLoraLoader"
             }
         }
 
+        // Loras already loaded on the node, so the picker can mark them
+        const selectedLoras = node && node.widgets
+            ? node.widgets
+                .filter(w => typeof w.value?.lora === 'string' && w.value.lora !== "None")
+                .map(w => w.value.lora)
+            : [];
+
         const dialog = new LoraPickerDialog(loras, {
             parentNode: node,
             callback: callback,
@@ -102,6 +109,7 @@ function showLoraPicker(event, callback, node = null, logTag = "PowerLoraLoader"
             favorites: savedFavorites,
             favoritesOnly: false,
             itemType: 'loras', // Explicitly set item type for unified system
+            selectedLoras: selectedLoras,
             onFavoriteToggle: (loraName) => {
                 const index = savedFavorites.indexOf(loraName);
                 if (index !== -1) {

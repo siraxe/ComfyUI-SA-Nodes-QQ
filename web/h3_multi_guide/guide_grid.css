@@ -1,0 +1,267 @@
+/* Add Multi Guide for MiniMax H3 - guide slot grid. The popover reuses the
+   Load Image 2 picker stylesheet (web/image_load_2/image_picker.css). */
+
+.qq-multi-guide,
+.qq-multi-guide * {
+    box-sizing: border-box;
+}
+
+.qq-multi-guide {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+    font-family: inherit;
+    color: var(--input-text, #ddd);
+}
+
+.qq-multi-guide__grid {
+    display: grid;
+    flex: 1 1 auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: 1fr;
+    gap: 8px;
+    min-height: 0;
+}
+
+/* ---------------------------------------------------------------- cell */
+
+.qq-multi-guide__cell {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--border-color, #4e4e4e);
+    border-radius: 6px;
+    background: var(--comfy-input-bg, #232323);
+    min-height: 0;
+}
+
+.qq-multi-guide__cell-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    height: 20px;
+    padding: 0 3px;
+    border-bottom: 1px solid var(--border-color, #3a3a3a);
+    background: var(--comfy-menu-secondary-bg, #2a2a2a);
+}
+
+.qq-multi-guide__btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 16px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--descrip-text, #999);
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.qq-multi-guide__btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--fg-color, #fff);
+}
+
+.qq-multi-guide__btn:disabled {
+    opacity: 0.35;
+    pointer-events: none;
+}
+
+.qq-multi-guide__btn.is-active {
+    background: rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 0 0 1px var(--descrip-text, #999);
+    color: var(--fg-color, #fff);
+}
+
+/* Drag zone between X and the crop button; drop it on the timeline to place
+   the cell's image there. Three small stripes. */
+
+.qq-multi-guide__grip {
+    flex: 1 1 auto;
+    height: 11px;
+    align-self: center;
+    background-image: repeating-linear-gradient(
+        to bottom,
+        var(--descrip-text, #777) 0 1px,
+        transparent 1px 4px
+    );
+    background-size: 16px 11px;
+    background-position: center;
+    background-repeat: no-repeat;
+    cursor: grab;
+    opacity: 0.7;
+}
+
+.qq-multi-guide__grip:hover {
+    opacity: 1;
+}
+
+.qq-multi-guide__body {
+    position: relative;
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    min-height: 0;
+    cursor: pointer;
+    user-select: none;
+}
+
+.qq-multi-guide__body img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+}
+
+.qq-multi-guide__body svg {
+    width: 18px;
+    height: 18px;
+    color: var(--descrip-text, #888);
+    pointer-events: none;
+}
+
+/* Crop overlay: one bordered box whose giant box-shadow dims everything
+   outside it, plus four corner handles, all inside the image content area. */
+
+.qq-multi-guide__cropbox {
+    position: absolute;
+    border: 1.5px solid #fff;
+    box-shadow: 0 0 0 9999px rgba(53, 53, 53, 0.7);
+    cursor: move;
+}
+
+.qq-multi-guide__handle {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    background: #fff;
+    border: 1px solid #000;
+}
+
+.qq-multi-guide__handle--nw { left: -5px; top: -5px; cursor: nwse-resize; }
+.qq-multi-guide__handle--ne { right: -5px; top: -5px; cursor: nesw-resize; }
+.qq-multi-guide__handle--se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+.qq-multi-guide__handle--sw { left: -5px; bottom: -5px; cursor: nesw-resize; }
+
+.qq-multi-guide__cell.is-cropping .qq-multi-guide__body {
+    cursor: crosshair;
+}
+
+/* ---------------------------------------------------------------- row */
+
+.qq-multi-guide__buttons {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.qq-multi-guide__rowbtn {
+    height: 26px;
+    padding: 0 14px;
+    border: 1px solid var(--border-color, #4e4e4e);
+    border-radius: 5px;
+    background: var(--comfy-input-bg, #232323);
+    color: var(--input-text, #ddd);
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+
+.qq-multi-guide__rowbtn:hover {
+    background: var(--comfy-menu-secondary-bg, #2f2f2f);
+    border-color: var(--descrip-text, #999);
+}
+
+/* ------------------------------------------------------------ timeline */
+
+/* Lives in the node's stretching right column; the canvas draws the Power
+   Load Video style track. */
+
+.qq-multi-timeline {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+}
+
+.qq-multi-timeline__header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+}
+
+.qq-multi-timeline__label {
+    color: var(--descrip-text, #999);
+    font-size: 12px;
+}
+
+.qq-multi-timeline__frames {
+    width: 52px;
+    height: 24px;
+    padding: 0 6px;
+    border: 1px solid var(--border-color, #4e4e4e);
+    border-radius: 5px;
+    background: var(--comfy-input-bg, #232323);
+    color: var(--input-text, #ddd);
+    font-family: inherit;
+    font-size: 12px;
+    text-align: center;
+    outline: none;
+}
+
+.qq-multi-timeline__frames:focus {
+    border-color: var(--p-primary-color, #4f8edc);
+}
+
+.qq-multi-timeline__orient {
+    height: 24px;
+    width: 76px;
+    border: 1px solid var(--border-color, #4e4e4e);
+    border-radius: 5px;
+    background: var(--comfy-input-bg, #232323);
+    color: var(--input-text, #ddd);
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+
+.qq-multi-timeline__orient:hover {
+    background: var(--comfy-menu-secondary-bg, #2f2f2f);
+    border-color: var(--descrip-text, #999);
+}
+
+.qq-multi-timeline__orient[data-orientation="vertical"] {
+    border-color: var(--p-primary-color, #4f8edc);
+}
+
+.qq-multi-timeline__preview {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 60px;
+    touch-action: none;
+}
+
+.qq-multi-timeline__canvas {
+    flex: 0 0 auto;
+    width: 100%;
+    height: 64px;
+    min-height: 64px;
+    touch-action: none;
+}

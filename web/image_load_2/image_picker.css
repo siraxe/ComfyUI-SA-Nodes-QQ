@@ -115,6 +115,18 @@
     transform: scale(0.92);
 }
 
+/* Crop toggle: same compact style as the nav arrows, icon-only. */
+.qq-image-picker__cropbtn svg {
+    width: 13px;
+    height: 13px;
+}
+
+.qq-image-picker__cropbtn.is-active {
+    background: rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 0 0 1px var(--descrip-text, #999);
+    color: var(--fg-color, #fff);
+}
+
 /* ---------------------------------------------------------------- panel */
 
 .qq-image-picker__panel {

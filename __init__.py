@@ -41,6 +41,7 @@ from .nodes.cache_samples import *
 from .nodes.text import *
 from .nodes.h3_text import *
 from .nodes.h3_masked_guide import *
+from .nodes.h3_multi_guide import *
 from .nodes.power_crop_image import *
 from .nodes.samplers_experimental import *
 from .nodes.frames import *

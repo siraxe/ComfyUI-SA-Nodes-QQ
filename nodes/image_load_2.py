@@ -16,6 +16,8 @@ serialization and backend execution.
 
 import asyncio
 import os
+import subprocess
+import sys
 
 import folder_paths
 from aiohttp import web
@@ -26,6 +28,7 @@ from server import PromptServer
 __all__ = ["LoadImage2"]
 
 IMAGE_LIST_ROUTE = "/qq_load_image_2/files"
+IMAGE_OPEN_DIR_ROUTE = "/qq_load_image_2/open_dir"
 
 
 def _input_image_names():
@@ -40,7 +43,15 @@ class LoadImage2(LoadImage):
     @classmethod
     def INPUT_TYPES(s):
         return {"required":
-                    {"image": (_input_image_names(), {"image_upload": True})},
+                    {"image": (_input_image_names(), {"image_upload": True}),
+                     # Crop box, normalized center + size, driven by the picker's
+                     # crop overlay (the native widgets for these are hidden).
+                     "crop_enabled": ("BOOLEAN", {"default": False}),
+                     "crop_x": ("FLOAT", {"default": 0.5, "min": 0, "max": 1, "step": 0.01}),
+                     "crop_y": ("FLOAT", {"default": 0.5, "min": 0, "max": 1, "step": 0.01}),
+                     "crop_w": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 1, "step": 0.01}),
+                     "crop_h": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 1, "step": 0.01}),
+                    },
                 }
 
     CATEGORY = "image"
@@ -55,8 +66,19 @@ class LoadImage2(LoadImage):
     RETURN_TYPES = ("IMAGE", "MASK", "STRING")
     RETURN_NAMES = ("IMAGE", "MASK", "name")
 
-    def load_image(self, image):
+    def load_image(self, image, crop_enabled=False, crop_x=0.5, crop_y=0.5, crop_w=1.0, crop_h=1.0):
         out_image, out_mask = super().load_image(image)
+        if crop_enabled:
+            height, width = out_image.shape[-3:-1]
+            left = max(0, int(round((crop_x - crop_w / 2) * width)))
+            top = max(0, int(round((crop_y - crop_h / 2) * height)))
+            right = min(width, int(round((crop_x + crop_w / 2) * width)))
+            bottom = min(height, int(round((crop_y + crop_h / 2) * height)))
+            out_image = out_image[..., top:bottom, left:right, :]
+            # Real masks share the image dimensions; the no-alpha placeholder
+            # mask is small and unrelated, so it is left alone.
+            if out_mask.shape[-2:] == (height, width):
+                out_mask = out_mask[..., top:bottom, left:right]
         return (out_image, out_mask, os.path.splitext(os.path.basename(image))[0])
 
 
@@ -71,12 +93,40 @@ async def qq_load_image_2_files(request):
         files.append({
             "name": name,
             "mtime": stat.st_mtime,
-            # On Windows st_ctime is the creation time, so the picker can sort
-            # "newest added" separately from "most recently modified".
-            "ctime": stat.st_ctime,
             "size": stat.st_size,
         })
     return web.json_response({"files": files})
+
+
+# Shift+click in the picker deletes the file from the input folder permanently
+# (no recycle bin). Only top-level input files are deletable, matching the list
+# served above; the name is reduced to a basename so path escapes are impossible.
+@PromptServer.instance.routes.delete(IMAGE_LIST_ROUTE)
+async def qq_load_image_2_delete(request):
+    name = os.path.basename(request.query.get("name") or "")
+    if not name:
+        return web.json_response({"error": "No file name given"}, status=400)
+
+    path = os.path.join(folder_paths.get_input_directory(), name)
+    if not os.path.isfile(path):
+        return web.json_response({"error": f"File not found: {name}"}, status=404)
+
+    try:
+        os.remove(path)
+    except OSError as e:
+        return web.json_response({"error": f"Could not delete {name}: {e}"}, status=500)
+    return web.json_response({"deleted": name})
+
+
+# Open the picker's image directory in the OS file manager.
+@PromptServer.instance.routes.post(IMAGE_OPEN_DIR_ROUTE)
+async def qq_load_image_2_open_dir(request):
+    input_dir = folder_paths.get_input_directory()
+    if sys.platform == "win32":
+        os.startfile(input_dir)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", input_dir])
+    return web.json_response({"opened": input_dir})
 
 
 # The old "Load Image Extra" node was retired in favour of LoadImage2, which now

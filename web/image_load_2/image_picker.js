@@ -28,6 +28,8 @@ const LAYOUT_HEIGHT = FIELD_HEIGHT + MARGIN * 2 - 4;
 const PANEL_MIN_WIDTH = 340;
 const PANEL_MAX_HEIGHT = 560;
 const VALUES_REFRESH_MS = 5000;
+// The frontend's canvas preview widget; the crop box is drawn over its image.
+const PREVIEW_WIDGET_NAME = "$$canvas-image-preview";
 
 const IMAGE_ICON_SVG = `
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
@@ -88,12 +90,33 @@ class ImagePicker {
         this.isOpen = false;
         this.panel = null;
         this.layout = "grid";
-        this.sort = "default";
+        this.sort = "date-desc";
         this.searchQuery = "";
         this.uploading = false;
-        // name -> { mtime, ctime, size } from /qq_load_image_2/files
+        // name -> { mtime, size } from /qq_load_image_2/files
         this.fileMeta = new Map();
         this.lastValuesRefreshAt = 0;
+
+        // Crop applied to the node output (source file stays untouched).
+        // Values are normalized center + size, mirrored into the hidden
+        // crop_* widgets for workflow serialization and backend execution.
+        // While active, the crop box is drawn over the node's image preview
+        // area (below this field) and edited right there.
+        this.cropEnabled = !!this.cropWidget("crop_enabled")?.value;
+        this.crop = {
+            x: this.cropWidget("crop_x")?.value ?? 0.5,
+            y: this.cropWidget("crop_y")?.value ?? 0.5,
+            width: this.cropWidget("crop_w")?.value ?? 1.0,
+            height: this.cropWidget("crop_h")?.value ?? 1.0,
+        };
+        this.cropActive = false;
+        this._cropDrag = null;
+        this._cropRect = null;
+        this._cropCursorSet = false;
+        this._cropKeyHandler = null;
+        this._cropMouseDownHandler = null;
+        this._cropMouseMoveHandler = null;
+        this._cropMouseUpHandler = null;
 
         this._outsideHandler = null;
         this._keyHandler = null;
@@ -111,6 +134,15 @@ class ImagePicker {
                 <span class="qq-image-picker__name qq-image-picker__name--empty"></span>
                 <button type="button" class="qq-image-picker__nav"
                         data-nav="1" title="Next image">&#9654;</button>
+                <button type="button" class="qq-image-picker__nav qq-image-picker__cropbtn"
+                        data-crop title="Crop output image">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none"
+                         stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M6 2v14a2 2 0 0 0 2 2h14"></path>
+                        <path d="M18 22V8a2 2 0 0 0-2-2H2"></path>
+                    </svg>
+                </button>
             </div>`;
 
         this.fieldEl = this.root.querySelector(".qq-image-picker__field");
@@ -138,6 +170,12 @@ class ImagePicker {
                 this.step(Number(button.dataset.nav));
             });
         }
+
+        // Crop overlay toggle (crop applies to the node output, not the file).
+        this.root.querySelector("[data-crop]").addEventListener("click", (event) => {
+            event.stopPropagation();
+            this.toggleCrop();
+        });
 
         // Drag & drop an image straight onto the field (Nodes 2.0 parity).
         this.fieldEl.addEventListener("dragover", (event) => {
@@ -244,6 +282,19 @@ class ImagePicker {
         }
 
         this.node.onWidgetChanged?.(this.combo.name, value, oldValue, this.combo);
+        // The crop editor stays open across image switches; the crop is
+        // relative, so it keeps applying to whatever image is selected. The
+        // preview widget is rebuilt for the new image, so rebind to it.
+        if (this.cropActive) {
+            window.setTimeout(() => {
+                if (!this.cropActive) return;
+                const preview = this.node.widgets?.find(
+                    (widget) => widget.name === PREVIEW_WIDGET_NAME
+                );
+                if (preview) this.bindCropToPreview(preview);
+                this.node.setDirtyCanvas?.(true, false);
+            }, 250);
+        }
         this.node.setDirtyCanvas?.(true, true);
         app.graph?.setDirtyCanvas?.(true, true);
         this.refresh();
@@ -292,12 +343,11 @@ class ImagePicker {
                 <input class="qq-image-picker__search" type="text"
                        placeholder="Search images..." spellcheck="false" />
                 <select class="qq-image-picker__select" title="Sort">
-                    <option value="default">Default</option>
+                    <option value="date-desc">Latest</option>
                     <option value="name-asc">Name A-Z</option>
                     <option value="name-desc">Name Z-A</option>
-                    <option value="date-desc">Latest</option>
-                    <option value="created-desc">Newest</option>
                     <option value="date-asc">Oldest</option>
+                    <option value="default">Filename order</option>
                 </select>
                 <button type="button" class="qq-image-picker__icon-btn"
                         data-action="layout" title="Toggle grid/list">&#9638;</button>
@@ -305,6 +355,8 @@ class ImagePicker {
                         data-action="refresh" title="Refresh imported files">&#8635;</button>
                 <button type="button" class="qq-image-picker__upload"
                         data-action="upload" title="Upload an image">Upload</button>
+                <button type="button" class="qq-image-picker__icon-btn"
+                        data-action="open-dir" title="Open the image folder">&#128194;</button>
                 <input class="qq-image-picker__file" type="file"
                        accept="image/*,.exr" hidden />
             </div>
@@ -353,6 +405,7 @@ class ImagePicker {
             if (action === "layout") this.toggleLayout();
             else if (action === "refresh") void this.refreshValues(true);
             else if (action === "upload") this.fileEl.click();
+            else if (action === "open-dir") void this.openInputDir();
         });
 
         this.fileEl.addEventListener("change", () => {
@@ -437,6 +490,7 @@ class ImagePicker {
 
     destroy() {
         this.close();
+        this.closeCropOverlay(false);
         document.removeEventListener("dragover", this._nodeDragOver, true);
         document.removeEventListener("drop", this._nodeDrop, true);
         this.root.remove();
@@ -507,17 +561,10 @@ class ImagePicker {
                         sensitivity: "base",
                     })
             );
-        } else if (
-            this.sort === "date-desc" ||
-            this.sort === "date-asc" ||
-            this.sort === "created-desc"
-        ) {
-            // Latest / Oldest use the modification time, Newest uses the
-            // creation time (st_ctime, which is creation time on Windows).
-            const field = this.sort === "created-desc" ? "ctime" : "mtime";
+        } else if (this.sort === "date-desc" || this.sort === "date-asc") {
             const direction = this.sort === "date-asc" ? 1 : -1;
             const stamp = (value) => {
-                const time = this.fileMeta.get(value)?.[field];
+                const time = this.fileMeta.get(value)?.mtime;
                 return Number.isFinite(time) ? time : 0;
             };
             values = [...values].sort(
@@ -536,6 +583,7 @@ class ImagePicker {
         const values = this.filteredValues();
 
         this.listEl.className = `qq-image-picker__list qq-image-picker__list--${this.layout}`;
+        const scrollTop = this.listEl.scrollTop;
         this.listEl.replaceChildren();
 
         const items = [];
@@ -554,6 +602,362 @@ class ImagePicker {
         for (const item of items) {
             this.listEl.appendChild(this.createItem(item, item.value === current));
         }
+        this.listEl.scrollTop = scrollTop;
+    }
+
+    /**
+     * Delete the file behind a list entry from the input folder permanently
+     * (shift+click, no recycle bin). Removes it from the combo list and, when
+     * it was the selected image, steps to the next one.
+     */
+    async deleteValue(value) {
+        try {
+            const response = await api.fetchApi(
+                `/qq_load_image_2/files?name=${encodeURIComponent(value)}`,
+                { method: "DELETE" }
+            );
+            if (!response.ok) {
+                const data = await response.json().catch(() => ({}));
+                throw new Error(data.error ?? `HTTP ${response.status}`);
+            }
+
+            const values = this.combo.options?.values;
+            if (Array.isArray(values)) {
+                const index = values.indexOf(value);
+                if (index !== -1) values.splice(index, 1);
+            }
+            this.fileMeta.delete(value);
+
+            if (this.value === value) {
+                this.setValue(this.filteredValues(false)[0] ?? "");
+            }
+
+            this.renderList();
+            this.setStatus(`Deleted ${displayName(value)}`);
+            window.setTimeout(() => this.setStatus(""), 1500);
+        } catch (error) {
+            console.error(`[SA-Nodes-QQ] ${NODE_TYPE}: delete failed`, error);
+            this.setStatus(`Delete failed: ${error.message ?? error}`, true);
+        }
+    }
+
+    /** Ask the backend to open the input folder in the OS file manager. */
+    async openInputDir() {
+        try {
+            const response = await api.fetchApi("/qq_load_image_2/open_dir", {
+                method: "POST",
+            });
+            if (!response.ok) {
+                const data = await response.json().catch(() => ({}));
+                throw new Error(data.error ?? `HTTP ${response.status}`);
+            }
+        } catch (error) {
+            this.setStatus(`Could not open folder: ${error.message ?? error}`, true);
+        }
+    }
+
+    /* -------------------------------------------------------- crop ------ */
+
+    cropWidget(name) {
+        return this.node.widgets?.find((widget) => widget.name === name);
+    }
+
+    syncCropToWidgets() {
+        const set = (name, value) => {
+            const widget = this.cropWidget(name);
+            if (widget) widget.value = value;
+        };
+        set("crop_enabled", this.cropEnabled);
+        set("crop_x", this.crop.x);
+        set("crop_y", this.crop.y);
+        set("crop_w", this.crop.width);
+        set("crop_h", this.crop.height);
+    }
+
+    /** Crop button: on/off for the output crop; on starts the node overlay. */
+    toggleCrop() {
+        if (this.cropActive) {
+            this.closeCropOverlay(true);
+        } else if (this.value) {
+            this.cropEnabled = true;
+            this.syncCropToWidgets();
+            this.openCropOverlay();
+        } else {
+            this.setStatus("Select an image first.", true);
+        }
+    }
+
+    openCropOverlay() {
+        if (this.cropActive) return;
+        const preview = this.node.widgets?.find(
+            (widget) => widget.name === PREVIEW_WIDGET_NAME
+        );
+        if (!preview || !this.node.imgs?.length) {
+            this.setStatus("Run the node once so the image preview shows.", true);
+            return;
+        }
+        this.cropActive = true;
+        this.root.querySelector("[data-crop]")?.classList.add("is-active");
+        this.bindCropToPreview(preview);
+
+        // Escape deactivates the crop; clicking the canvas around the box
+        // leaves the crop applied and only drops the editor.
+        this._cropKeyHandler = (event) => {
+            if (event.key === "Escape") {
+                event.stopPropagation();
+                this.closeCropOverlay(true);
+            }
+        };
+        document.addEventListener("keydown", this._cropKeyHandler, true);
+        this.attachCropMouse();
+        this.node.setDirtyCanvas?.(true, false);
+    }
+
+    /** Chain the preview widget's draw: it owns the image rect (drawn in a
+     *  microtask after the image itself lands on the canvas) and the exact
+     *  geometry the frontend uses for its preview. */
+    bindCropToPreview(preview) {
+        if (preview.__qqCropBound) return;
+        preview.__qqCropBound = true;
+        const pickerRef = this;
+        const originalDrawWidget = preview.drawWidget;
+        preview.drawWidget = function (ctx, info) {
+            originalDrawWidget?.call(this, ctx, info);
+            if (!pickerRef.cropActive) return;
+            const rect = pickerRef.computeCropRect(this, info);
+            if (!rect) return;
+            pickerRef._cropRect = rect;
+            const transform = ctx.getTransform();
+            queueMicrotask(() => {
+                if (!pickerRef.cropActive) return;
+                ctx.save();
+                ctx.setTransform(transform);
+                pickerRef.drawCropOverlay(ctx, rect);
+                ctx.restore();
+            });
+        };
+    }
+
+    closeCropOverlay(disable) {
+        if (this._cropKeyHandler) {
+            document.removeEventListener("keydown", this._cropKeyHandler, true);
+            this._cropKeyHandler = null;
+        }
+        this.detachCropMouse();
+        this.cropActive = false;
+        this._cropDrag = null;
+        this._cropRect = null;
+        const canvasEl = app.canvas?.canvas;
+        if (canvasEl && this._cropCursorSet) canvasEl.style.cursor = "";
+        this._cropCursorSet = false;
+        if (disable) {
+            this.cropEnabled = false;
+            this.syncCropToWidgets();
+        }
+        this.root.querySelector("[data-crop]")?.classList.toggle("is-active", this.cropEnabled);
+        this.node.setDirtyCanvas?.(true, true);
+    }
+
+    /* Crop pointer handling runs in the document capture phase so a drag over
+       the crop box consumes the event before LiteGraph turns it into a node
+       drag or a widget click. The canvas pipeline uses pointer events, so
+       those are the ones that must be stopped. */
+
+    attachCropMouse() {
+        this._cropMouseDownHandler = (event) => {
+            if (event.button !== 0 || event.target !== app.canvas?.canvas) return;
+            const rect = this._cropRect;
+            if (!rect) return;
+            const pos = this.nodePosFromEvent(event);
+            const x = pos[0] - rect.x;
+            const y = pos[1] - rect.y;
+            if (x < 0 || y < 0 || x > rect.w || y > rect.h) return;
+            const hit = this.cropHitTest(x, y);
+            if (!hit) return;
+            event.preventDefault();
+            event.stopPropagation();
+            this._cropDrag = { type: hit, initial: { ...this.crop }, start: { x, y } };
+        };
+        this._cropMouseMoveHandler = (event) => {
+            if (this._cropDrag) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.cropDragMove(event);
+            } else {
+                this.updateCropCursor(event);
+            }
+        };
+        this._cropMouseUpHandler = (event) => {
+            if (!this._cropDrag) return;
+            event.preventDefault();
+            event.stopPropagation();
+            this._cropDrag = null;
+            this.syncCropToWidgets();
+        };
+        document.addEventListener("pointerdown", this._cropMouseDownHandler, true);
+        document.addEventListener("pointermove", this._cropMouseMoveHandler, true);
+        document.addEventListener("pointerup", this._cropMouseUpHandler, true);
+    }
+
+    detachCropMouse() {
+        if (this._cropMouseDownHandler) {
+            document.removeEventListener("pointerdown", this._cropMouseDownHandler, true);
+            this._cropMouseDownHandler = null;
+        }
+        if (this._cropMouseMoveHandler) {
+            document.removeEventListener("pointermove", this._cropMouseMoveHandler, true);
+            this._cropMouseMoveHandler = null;
+        }
+        if (this._cropMouseUpHandler) {
+            document.removeEventListener("pointerup", this._cropMouseUpHandler, true);
+            this._cropMouseUpHandler = null;
+        }
+    }
+
+    nodePosFromEvent(event) {
+        const canvas = app.canvas;
+        const canvasEl = canvas?.canvas;
+        if (!canvasEl) return [0, 0];
+        const rect = canvasEl.getBoundingClientRect();
+        const ds = canvas.ds;
+        return [
+            (event.clientX - rect.left) / ds.scale - ds.offset[0] - this.node.pos[0],
+            (event.clientY - rect.top) / ds.scale - ds.offset[1] - this.node.pos[1],
+        ];
+    }
+
+    cropHitTest(x, y) {
+        const rect = this._cropRect;
+        const left = (this.crop.x - this.crop.width / 2) * rect.w;
+        const top = (this.crop.y - this.crop.height / 2) * rect.h;
+        const right = left + this.crop.width * rect.w;
+        const bottom = top + this.crop.height * rect.h;
+        const handle = 12;
+
+        for (const [name, cx, cy] of [
+            ["topLeft", left, top],
+            ["topRight", right, top],
+            ["bottomRight", right, bottom],
+            ["bottomLeft", left, bottom],
+        ]) {
+            if (Math.abs(x - cx) <= handle && Math.abs(y - cy) <= handle) {
+                return name;
+            }
+        }
+        return x >= left && x <= right && y >= top && y <= bottom ? "move" : null;
+    }
+
+    updateCropCursor(event) {
+        const canvasEl = app.canvas?.canvas;
+        if (!canvasEl || event.target !== canvasEl || !this._cropRect) return;
+        const pos = this.nodePosFromEvent(event);
+        const x = pos[0] - this._cropRect.x;
+        const y = pos[1] - this._cropRect.y;
+        const inside = x >= 0 && y >= 0 && x <= this._cropRect.w && y <= this._cropRect.h;
+        if (!inside) {
+            // Clear only a cursor we set ourselves; never fight LiteGraph's
+            // own resize cursors on the node edges.
+            if (this._cropCursorSet) {
+                canvasEl.style.cursor = "";
+                this._cropCursorSet = false;
+            }
+            return;
+        }
+        const hit = this.cropHitTest(x, y);
+        const cursor = hit === "move"
+            ? "move"
+            : hit
+                ? (hit === "topLeft" || hit === "bottomRight" ? "nwse-resize" : "nesw-resize")
+                : "crosshair";
+        canvasEl.style.cursor = cursor;
+        this._cropCursorSet = true;
+    }
+
+    cropDragMove(event) {
+        const rect = this._cropRect;
+        const drag = this._cropDrag;
+        if (!rect || !drag) return;
+        const pos = this.nodePosFromEvent(event);
+        const x = clamp(pos[0] - rect.x, 0, rect.w);
+        const y = clamp(pos[1] - rect.y, 0, rect.h);
+        const init = drag.initial;
+        const halfW = init.width / 2;
+        const halfH = init.height / 2;
+
+        if (drag.type === "move") {
+            const dx = (x - drag.start.x) / rect.w;
+            const dy = (y - drag.start.y) / rect.h;
+            this.crop.x = clamp(init.x + dx, halfW, 1 - halfW);
+            this.crop.y = clamp(init.y + dy, halfH, 1 - halfH);
+        } else {
+            // The opposite corner stays fixed; the dragged one follows the mouse.
+            let oppX, oppY;
+            switch (drag.type) {
+                case "topLeft":     oppX = init.x + halfW; oppY = init.y + halfH; break;
+                case "topRight":    oppX = init.x - halfW; oppY = init.y + halfH; break;
+                case "bottomRight": oppX = init.x - halfW; oppY = init.y - halfH; break;
+                case "bottomLeft":  oppX = init.x + halfW; oppY = init.y - halfH; break;
+            }
+            const px = x / rect.w;
+            const py = y / rect.h;
+            this.crop.x = (oppX + px) / 2;
+            this.crop.y = (oppY + py) / 2;
+            this.crop.width = clamp(Math.abs(px - oppX), 0.05, 1);
+            this.crop.height = clamp(Math.abs(py - oppY), 0.05, 1);
+        }
+
+        this.node.setDirtyCanvas?.(true, true);
+    }
+
+    /** Dim outside the crop box + handles, drawn over the preview image. The
+     *  rect matches the frontend's preview fit exactly (single image path of
+     *  its renderPreview). */
+    computeCropRect(widget, info) {
+        const img = this.node.imgs?.[0];
+        if (!img?.naturalWidth || !img.naturalHeight) return null;
+        const availW = info.width;
+        const availH = (widget.computedHeight ?? 0) -
+            (app.ui?.settings?.getSettingValue?.("Comfy.Node.AllowImageSizeDraw") ? 15 : 0);
+        if (availW <= 0 || availH <= 0) return null;
+        const scale = Math.min(availW / img.naturalWidth, availH / img.naturalHeight, 1);
+        const w = img.naturalWidth * scale;
+        const h = img.naturalHeight * scale;
+        return { x: (availW - w) / 2, y: widget.y + (availH - h) / 2, w, h };
+    }
+
+    drawCropOverlay(ctx, rect) {
+        const left = rect.x + (this.crop.x - this.crop.width / 2) * rect.w;
+        const top = rect.y + (this.crop.y - this.crop.height / 2) * rect.h;
+        const boxW = this.crop.width * rect.w;
+        const boxH = this.crop.height * rect.h;
+
+        // Dim the area outside the crop box; the inside stays clear.
+        ctx.fillStyle = "rgba(53, 53, 53, 0.7)";
+        ctx.fillRect(rect.x, rect.y, rect.w, top - rect.y);
+        ctx.fillRect(rect.x, top, left - rect.x, boxH);
+        ctx.fillRect(left + boxW, top, rect.x + rect.w - left - boxW, boxH);
+        ctx.fillRect(rect.x, top + boxH, rect.w, rect.y + rect.h - top - boxH);
+
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(left, top, boxW, boxH);
+
+        // Corner handles + center point, same look as the video crop box.
+        const handle = 8;
+        ctx.fillStyle = "#fff";
+        ctx.strokeStyle = "#000";
+        ctx.lineWidth = 1;
+        for (const [cx, cy] of [
+            [left, top], [left + boxW, top],
+            [left + boxW, top + boxH], [left, top + boxH],
+        ]) {
+            ctx.fillRect(cx - handle / 2, cy - handle / 2, handle, handle);
+            ctx.strokeRect(cx - handle / 2, cy - handle / 2, handle, handle);
+        }
+        ctx.beginPath();
+        ctx.arc(left + boxW / 2, top + boxH / 2, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
     }
 
     /** Scroll the selected thumbnail into view within the list. */
@@ -569,7 +973,9 @@ class ImagePicker {
         item.className = "qq-image-picker__item";
         if (missing) item.classList.add("is-missing");
         if (selected) item.classList.add("is-selected");
-        item.title = value;
+        item.title = missing
+            ? value
+            : `${value}\nShift+click: delete permanently`;
 
         const thumb = document.createElement("span");
         thumb.className = "qq-image-picker__item-thumb";
@@ -595,7 +1001,16 @@ class ImagePicker {
                 : displayName(value);
 
         item.append(thumb, name);
-        item.addEventListener("click", () => {
+        // Shift+mousedown would otherwise extend the text selection / move
+        // focus, which scrolls the page once the deleted item is re-rendered.
+        item.addEventListener("mousedown", (event) => {
+            if (event.shiftKey) event.preventDefault();
+        });
+        item.addEventListener("click", (event) => {
+            if (event.shiftKey) {
+                void this.deleteValue(value);
+                return;
+            }
             this.setValue(value);
             this.close();
         });
@@ -614,7 +1029,7 @@ class ImagePicker {
             api.fetchApi("/qq_load_image_2/files", { cache: "no-store" }),
         ]);
 
-        // Timestamps for the Latest / Newest / Oldest sort modes.
+        // Timestamps for the Latest / Oldest sort modes.
         if (metaResult.status === "fulfilled" && metaResult.value.ok) {
             try {
                 const data = await metaResult.value.json();
@@ -825,6 +1240,16 @@ export function installImagePicker(node) {
     const picker = new ImagePicker(node, combo);
     installTitleButtons(node, picker);
 
+    // The picker's crop overlay drives the crop_* widgets; hide their native
+    // controls on the classic canvas.
+    for (const name of ["crop_enabled", "crop_x", "crop_y", "crop_w", "crop_h"]) {
+        const widget = node.widgets.find((candidate) => candidate.name === name);
+        if (widget) {
+            widget.computeSize = () => [0, 0];
+            widget.hidden = true;
+        }
+    }
+
     // The native combo is hidden on the classic canvas, where the custom picker
     // takes over; it stays alive for workflow serialization and value
     // restoration. With Nodes 2.0 enabled the native (Vue) image widget must be
@@ -832,7 +1257,10 @@ export function installImagePicker(node) {
     const settings = app.ui?.settings;
     const applyRendererMode = (vueNodesEnabled) => {
         combo.hidden = !vueNodesEnabled;
-        if (vueNodesEnabled) picker.close();
+        if (vueNodesEnabled) {
+            picker.close();
+            picker.closeCropOverlay(false);
+        }
         node.setDirtyCanvas?.(true, false);
     };
     const readVueNodesEnabled = () => {

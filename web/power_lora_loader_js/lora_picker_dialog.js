@@ -1668,6 +1668,11 @@ export class LoraPickerDialog {
             nameSpan.textContent = displayName;
             nameSpan.style.userSelect = "none";
 
+            // Subtle orange tint for loras already selected on the node
+            if (this.options.selectedLoras && this.options.selectedLoras.includes(name)) {
+                nameSpan.style.color = "rgba(150, 80, 0, 1.0)";
+            }
+
             // Add blue dot indicator if preview is available
             if (this.hasPreview(name)) {
                 const previewIndicator = document.createElement("div");
