@@ -21,6 +21,7 @@ import { H3Timeline } from "./timeline.js";
 const NODE_TYPE = "H3MultiGuide";
 const VALUES_WIDGET = "guide_images";
 const FRAMES_WIDGET = "timeline_frames";
+const BLEND_WIDGET = "timeline_blend";
 
 const MIN_ROWS = 3;
 const DEFAULT_ROWS = 3;
@@ -739,7 +740,7 @@ class GuideGrid {
         const markers = [];
         this.cells.forEach((cell, index) => {
             for (const frame of cell.frames) {
-                markers.push({ cell: index, frame, name: cell.name });
+                markers.push({ cell: index, frame, name: cell.name, crop: { ...cell.crop } });
             }
         });
         return markers;
@@ -1075,6 +1076,7 @@ class GuideGrid {
             crop.h = clamp(Math.abs(pos.y - oppY), 0.05, 1);
         }
         this.updateCropBox(drag.cell);
+        this.onChange?.();
     }
 
     updateCropBox(index) {
@@ -1136,6 +1138,12 @@ function readFrames(node) {
     return Number.isFinite(value) ? value : null;
 }
 
+function readBlend(node) {
+    const widget = node.widgets?.find((w) => w.name === BLEND_WIDGET);
+    const value = Number(widget?.value);
+    return Number.isFinite(value) ? value : null;
+}
+
 app.registerExtension({
     name: "SA.H3MultiGuide",
 
@@ -1160,9 +1168,9 @@ app.registerExtension({
         if (saved) grid.restore(saved);
         else grid.syncWidget();
 
-        // The guide_images and timeline_frames widgets are driven by the UI;
-        // hide their native controls on the classic canvas.
-        for (const name of [VALUES_WIDGET, FRAMES_WIDGET]) {
+        // The guide_images, timeline_frames, and timeline_blend widgets are
+        // driven by the UI; hide their native controls on the classic canvas.
+        for (const name of [VALUES_WIDGET, FRAMES_WIDGET, BLEND_WIDGET]) {
             const widget = node.widgets?.find((w) => w.name === name);
             if (widget) {
                 widget.computeSize = () => [0, 0];
@@ -1188,6 +1196,11 @@ app.registerExtension({
             const widget = node.widgets?.find((w) => w.name === FRAMES_WIDGET);
             if (widget) widget.value = frames;
         });
+        timeline.onBlend = (blend) => {
+            const widget = node.widgets?.find((w) => w.name === BLEND_WIDGET);
+            if (widget) widget.value = blend;
+        };
+        timeline.setBlend(readBlend(node) ?? 1);
         timeline.onDrop = (cellIndex, frame, shift, fromFrame) => grid.placeCell(cellIndex, frame, shift, fromFrame);
         timeline.onDelete = (cellIndex, fromFrame) => grid.unassignCell(cellIndex, fromFrame);
         timeline.onStretch = (direction) => {
@@ -1269,7 +1282,13 @@ app.registerExtension({
             const restored = readSelection(this);
             if (restored) grid.restore(restored);
             const frames = readFrames(this);
-            if (frames) timeline.setFrames(frames, false);
+            if (frames) {
+                timeline.setFrames(frames, false);
+                // setFrames synced nothing, so update the placement ceiling here.
+                grid.clampFrames(timeline.frames);
+            }
+            const blend = readBlend(this);
+            if (blend != null) timeline.setBlend(blend);
             return result;
         };
 

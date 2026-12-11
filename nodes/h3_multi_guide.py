@@ -77,12 +77,15 @@ class H3MultiGuide(io.ComfyNode):
                                 tooltip="Grid slots as a JSON list of {name, crop} objects. Driven and hidden by the node's slot grid UI."),
                 io.Int.Input("timeline_frames", default=124, min=22, max=991, step=17,
                              tooltip="Timeline length from the node's timeline header, on the MiniMax H3 22 + 17k frame grid. Timeline UI state; consumed once frame placement moves to the timeline."),
+                io.Int.Input("timeline_blend", default=1, min=1, step=1,
+                             tooltip="Preview blend width from the node's timeline header: frames faded on each side of an anchor. Timeline UI state; not consumed at execution."),
             ],
             outputs=[io.Conditioning.Output(display_name="positive")],
         )
 
     @classmethod
-    def execute(cls, positive, latent, vae=None, guide_images="", timeline_frames=124) -> io.NodeOutput:
+    def execute(cls, positive, latent, vae=None, guide_images="", timeline_frames=124,
+                timeline_blend=1) -> io.NodeOutput:
         entries = _read_cells(guide_images)
         if not entries:
             return io.NodeOutput(positive)

@@ -104,7 +104,19 @@ export class H3Timeline {
         this.squashBtn.title = `Shorter by ${FRAME_STEP} frames, scaling the placed images from the start`;
         this.squashBtn.addEventListener("click", () => this.onStretch?.(-1));
 
-        header.append(label, this.decBtn, this.input, this.incBtn, this.orientBtn, this.stretchBtn, this.squashBtn);
+        // Preview blend width: frames blended on each side of an anchor;
+        // first step sits at 80% opacity, each further step halves it.
+        this.blend = 1;
+        this.blendInput = document.createElement("input");
+        this.blendInput.type = "number";
+        this.blendInput.min = "1";
+        this.blendInput.step = "1";
+        this.blendInput.value = "1";
+        this.blendInput.className = "qq-multi-timeline__frames qq-multi-timeline__blend";
+        this.blendInput.title = "Frames blended on each side of an anchor in the preview: 80% opacity at the first step, easing to 20% at the blend edge";
+        this.blendInput.addEventListener("change", () => this.setBlend(this.blendInput.value));
+
+        header.append(label, this.decBtn, this.input, this.incBtn, this.orientBtn, this.stretchBtn, this.squashBtn, this.blendInput);
 
         this.preview = document.createElement("canvas");
         this.preview.className = "qq-multi-timeline__preview";
@@ -206,6 +218,16 @@ export class H3Timeline {
         this.draw();
     }
 
+    setBlend(blend) {
+        blend = Math.max(1, Math.round(Number(blend) || 1));
+        if (blend !== this.blend) {
+            this.blend = blend;
+            this.onBlend?.(blend);
+            this.draw();
+        }
+        this.blendInput.value = String(this.blend);
+    }
+
     toggleOrientation() {
         this.orientation = this.orientation === "horizontal" ? "vertical" : "horizontal";
         this._updateOrientBtn();
@@ -236,6 +258,24 @@ export class H3Timeline {
     _thumb(name) {
         const img = this._thumbs.get(name);
         return img?.complete && img.naturalWidth ? img : null;
+    }
+
+    // Source rect a marker's crop resolves to on its cached thumb, or null
+    // when the crop covers the full frame.
+    markerSource(marker) {
+        const crop = marker.crop;
+        if (!crop || (crop.w >= 1 && crop.h >= 1
+            && Math.abs(crop.x - 0.5) < 1e-6 && Math.abs(crop.y - 0.5) < 1e-6)) {
+            return null;
+        }
+        const img = this._thumb(marker.name);
+        if (!img) return null;
+        return {
+            sx: (crop.x - crop.w / 2) * img.naturalWidth,
+            sy: (crop.y - crop.h / 2) * img.naturalHeight,
+            sw: crop.w * img.naturalWidth,
+            sh: crop.h * img.naturalHeight,
+        };
     }
 
     frameX(frame, layout) {
@@ -574,9 +614,12 @@ export class H3Timeline {
         for (const marker of this.markers) {
             const img = this._thumb(marker.name);
             if (!img) continue;
-            const key = this.orientation === "vertical" ? img.naturalHeight : img.naturalWidth;
+            const src = this.markerSource(marker);
+            const w = src ? src.sw : img.naturalWidth;
+            const h = src ? src.sh : img.naturalHeight;
+            const key = this.orientation === "vertical" ? h : w;
             if (!best || key > best.key) {
-                best = { key, aspect: img.naturalWidth / img.naturalHeight };
+                best = { key, aspect: w / h };
             }
         }
         return best?.aspect ?? null;
@@ -614,22 +657,31 @@ export class H3Timeline {
         ctx.fillRect(sx, sy, sw, sh);
         ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1);
 
-        // Each inserted frame shows around its anchor only: 25% two frames
-        // out, 50% the frame before/after, 100% on the anchor; everything
-        // else leaves the stage filled with the back color.
+        // Each inserted frame shows around its anchor only: 80% one frame out,
+        // easing toward 20% at the blend edge, so wide blends stay visible;
+        // everything else leaves the stage filled with the back color.
         const current = Math.floor(this.current);
         const active = this.markers
-            .filter((marker) => Math.abs(marker.frame - current) <= 2)
+            .filter((marker) => Math.abs(marker.frame - current) <= this.blend)
             .sort((a, b) => a.frame - b.frame);
         for (const marker of active) {
             const img = this._thumb(marker.name);
             if (!img) continue;
             const distance = Math.abs(marker.frame - current);
-            ctx.globalAlpha = distance === 0 ? 1 : distance === 1 ? 0.5 : 0.25;
-            const scale = Math.min(sw / img.naturalWidth, sh / img.naturalHeight);
-            const iw = img.naturalWidth * scale;
-            const ih = img.naturalHeight * scale;
-            ctx.drawImage(img, sx + (sw - iw) / 2, sy + (sh - ih) / 2, iw, ih);
+            ctx.globalAlpha = distance === 0 ? 1
+                : 0.8 * 0.25 ** ((distance - 1) / Math.max(1, this.blend - 1));
+            // The crop region is what the backend encodes; blit just that
+            // sub-rectangle of the cached thumb, contain-fit like the rest.
+            const src = this.markerSource(marker);
+            const iw = src ? src.sw : img.naturalWidth;
+            const ih = src ? src.sh : img.naturalHeight;
+            const scale = Math.min(sw / iw, sh / ih);
+            const dw = iw * scale;
+            const dh = ih * scale;
+            const dx = sx + (sw - dw) / 2;
+            const dy = sy + (sh - dh) / 2;
+            if (src) ctx.drawImage(img, src.sx, src.sy, src.sw, src.sh, dx, dy, dw, dh);
+            else ctx.drawImage(img, dx, dy, dw, dh);
         }
         ctx.globalAlpha = 1;
     }
