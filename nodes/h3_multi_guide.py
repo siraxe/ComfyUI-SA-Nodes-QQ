@@ -16,19 +16,35 @@ Each guide is cropped/rotated once, then encoded per stage: positive against
 the stage-1 latent, and positive_s2 against the optional latent_s2 (hires
 second stage). Without latent_s2, positive_s2 passes the incoming positive
 through unchanged, skipping the second encode.
+
+H3SplitS2Guide post-processes the positive_s2 output: it splits the timeline
+into overlapping chunks (chunk length = frames / split_to rounded up to the
+model's 5 + 17k frame grid, 124 / 2 -> 73) and emits one chunk's conditioning
+with the already encoded keyframes re-indexed to chunk-local frames, without
+re-encoding anything, plus a s2g_out spec of the chunk's frame ranges on both
+latent streams. H3SeparateAVLatent applies that spec to the s2 AV latent,
+cutting the video stream by token range and the audio stream by its shared
+time axis, again without decoding. H3BlendAVLatents merges two overlapping
+chunk latents back into one latent, crossfading the overlap in latent space
+for a single downstream decode.
 """
 
 import json
 import math
+import bisect
+
+import torch
 
 import node_helpers
 from comfy_api.latest import io
 from comfy_extras.nodes_minimax_h3 import _empty_av_latent
+from comfy.ldm.minimax.model import FRAME_PER_TOKEN, FRAME_RESCALE
 
 from .h3_masked_guide import _read_av_latent, _resize
 from .image_load_2 import LoadImage2
 
-__all__ = ["H3MultiGuide", "H3MultiGuideInput"]
+__all__ = ["H3MultiGuide", "H3MultiGuideInput", "H3SplitS2Guide", "H3SeparateAVLatent",
+           "H3BlendAVLatents"]
 
 
 def _read_cells(guide_images):
@@ -161,7 +177,7 @@ class H3MultiGuide(io.ComfyNode):
             # Anchor the framing on the second stage: each guide is resized to
             # the s2 frame first, and stage 1 scales that exact picture down,
             # so both stages share one framing at any aspect or MP difference.
-            video, _, _, _ = _read_av_latent(latent_s2["samples"])
+            video, _, s2_frames, _ = _read_av_latent(latent_s2["samples"])
             s2_width = video.shape[4] * 16
             s2_height = video.shape[3] * 16
             canonical = [(pf, _resize(image, s2_width, s2_height, "center"))
@@ -244,3 +260,208 @@ class H3MultiGuideInput(io.ComfyNode):
             out["latent_s2"] = _empty_av_latent(s2_width, s2_height, length)[0]
             out["positive_s2"] = positive
         return io.NodeOutput(out, latent)
+
+
+def _add_keyframes(positive, keyframes):
+    """Append already-encoded keyframe dicts to one stage's conditioning."""
+    all_keyframes = list(positive[0][1].get("minimax_keyframes", [])) + keyframes
+    return node_helpers.conditioning_set_values(positive, {"minimax_keyframes": all_keyframes})
+
+
+def _part_frames(frame_count, parts):
+    """frame_count / parts rounded up to the model's 5 + 17k frame grid (124 / 2 -> 73)."""
+    part = math.ceil(frame_count / parts)
+    return 5 + 17 * max(0, math.ceil((part - 5) / 17))
+
+
+class H3SplitS2Guide(io.ComfyNode):
+    """Splits the multi-guide s2 conditioning into one of several overlapping
+    chunk conditionings for a multi-pass hires stage, reusing the keyframes
+    already encoded by H3MultiGuide."""
+
+    DISPLAY_NAME = "Split S2 Guide H3 (QQ)"
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3SplitS2Guide",
+            display_name="Split S2 Guide H3 (QQ)",
+            category="QQ/conditioning/minimax",
+            description="Split the Add Multi Guide s2 timeline into split_to overlapping chunks (chunk length = frames / split_to rounded up to the model's 5 + 17k frame grid, 124 / 2 -> 73; chunk starts snap to the 17-frame latent token period) and output the selected chunk's conditioning, re-indexed so the chunk starts at 0. Guides in the chunk overlap are anchored in several chunks; the keyframe encodings are reused, nothing is re-encoded. Feed the chunk a latent sliced with the same spec: connect s2g_out to Separate AV Latent H3.",
+            inputs=[
+                io.Conditioning.Input("positive_s2",
+                                      tooltip="s2 conditioning from Add Multi Guide for MiniMax H3, keyframes still on the full-length frame grid."),
+                io.Int.Input("s2_frames", default=124, min=5, max=3600, step=17,
+                             tooltip="Frame count of the s2 latent. Read only to set the chunk length and offsets; the latent itself is not needed here."),
+                io.Int.Input("split_to", default=2, min=1, max=12, step=1,
+                             tooltip="How many overlapping chunks to split the video into."),
+                io.Int.Input("select", default=1, min=1, max=12, step=1,
+                             tooltip="Which chunk to output, 1-based: 1 is the first chunk, split_to the last."),
+            ],
+            outputs=[
+                io.Conditioning.Output(display_name="positive_s2_p",
+                                tooltip="The selected chunk: keyframes landing in its frames, re-indexed so the chunk starts at 0."),
+                io.Dict.Output(display_name="s2g_out",
+                              tooltip="Split spec for the selected chunk: pixel frame range (video_frames), matching video latent token range (video_tokens), and audio latent frame range (audio_frames). Feed it to Separate AV Latent H3."),
+                io.Int.Output(display_name="overlap",
+                              tooltip="Frames this part shares with the previous part; crossfade the last this-many frames of the combined video with the first this-many frames of the new part. 0 on the first part."),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, positive_s2, s2_frames=124, split_to=2, select=1) -> io.NodeOutput:
+        split_to = max(1, int(split_to))
+        part = min(max(int(select), 1), split_to) - 1
+        chunk = min(_part_frames(s2_frames, split_to), s2_frames)
+        # Start on the 17-frame token period: a mid-token start would snap the
+        # actual latent slice to another frame than the conditioning assumes.
+        # Chunk lengths are 17k + 5, so a snapped start ends on a boundary
+        # too. The last part pins to the exact end instead; with a grid
+        # s2_frames (17k + 5) its start is a multiple of 17 anyway.
+        if split_to > 1:
+            step = (s2_frames - chunk) // (split_to - 1)
+            starts = [p * step // 17 * 17 for p in range(split_to - 1)] + [s2_frames - chunk]
+        else:
+            starts = [0]
+        start = starts[part]
+        kept = []
+        for keyframe in positive_s2[0][1].get("minimax_keyframes", []):
+            index = keyframe["resolved_frame_index"]
+            if start <= index < start + chunk:
+                kept.append({**keyframe, "resolved_frame_index": index - start})
+
+        # The chunk's slice ranges on both latent streams: video tokens cover
+        # pixel frames on the 1 + 4*4k token grid, audio latent frames run at
+        # FRAME_RESCALE per pixel frame on the shared time axis.
+        end = start + chunk
+        offsets = [0]
+        while offsets[-1] < end:
+            offsets.append(offsets[-1] + FRAME_PER_TOKEN[(len(offsets) - 1) % 5])
+        s2g_out = {
+            "s2_frames": s2_frames, "split_to": split_to, "select": part + 1,
+            "chunk": chunk,
+            "overlap_prev": [start, starts[part - 1] + chunk] if part > 0 else None,
+            "overlap_next": [starts[part + 1], end] if part + 1 < split_to else None,
+            "video_frames": [start, end],
+            "video_tokens": [bisect.bisect_right(offsets, start) - 1, bisect.bisect_left(offsets, end)],
+            "audio_frames": [round(start * FRAME_RESCALE), round(end * FRAME_RESCALE)],
+        }
+        overlap = starts[part - 1] + chunk - start if part > 0 else 0
+        return io.NodeOutput(_add_keyframes(positive_s2, kept), s2g_out, overlap)
+
+
+class H3SeparateAVLatent(io.ComfyNode):
+    """Splits a MiniMax H3 AV latent into its video and audio streams,
+    sliced to a chunk when given a Split S2 Guide s2g spec."""
+
+    DISPLAY_NAME = "Separate AV Latent H3 (QQ)"
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3SeparateAVLatent",
+            display_name="Separate AV Latent H3 (QQ)",
+            category="QQ/conditioning/minimax",
+            description="Split a MiniMax H3 AV latent into its video and audio streams without decoding. With a Split S2 Guide s2g_in spec, both streams are sliced to the selected chunk (video by latent token range, audio by its shared-time-axis frame range); without one, the streams pass through whole.",
+            inputs=[
+                io.Latent.Input("av_input",
+                                tooltip="MiniMax H3 AV latent (nested video + audio)."),
+                io.Dict.Input("s2g_in", optional=True,
+                              tooltip="s2g_out from Split S2 Guide H3: video_tokens and audio_frames select the chunk slice. Omit or empty to pass the whole streams through."),
+            ],
+            outputs=[
+                io.Latent.Output(display_name="video",
+                                 tooltip="The video stream [B, 24, T, h, w], sliced to the chunk when s2g_in carries ranges."),
+                io.Latent.Output(display_name="audio",
+                                 tooltip="The audio stream [B, 32, 2, t], sliced to the matching time span when s2g_in carries ranges."),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, av_input, s2g_in=None) -> io.NodeOutput:
+        samples = av_input["samples"]
+        if not samples.is_nested or len(samples.tensors) != 2:
+            raise ValueError("Separate AV Latent H3 expects a MiniMax H3 AV latent")
+        video, audio = samples.tensors
+        spec = s2g_in or {}
+        t0, t1 = spec.get("video_tokens", (0, video.shape[2]))
+        a0, a1 = spec.get("audio_frames", (0, audio.shape[-1]))
+        return io.NodeOutput(
+            {"samples": video[:, :, t0:min(t1, video.shape[2])].clone()},
+            {"samples": audio[..., a0:min(a1, audio.shape[-1])].clone()})
+
+
+def _av_streams(av):
+    """The (video, audio) tensors of a MiniMax H3 AV latent."""
+    samples = av["samples"]
+    if not samples.is_nested or len(samples.tensors) != 2:
+        raise ValueError("this node expects a MiniMax H3 AV latent")
+    return samples.tensors
+
+
+class H3BlendAVLatents(io.ComfyNode):
+    """Merges two overlapping MiniMax H3 chunk latents into one latent,
+    LTX Linear-transition style: the shared frames crossfade in latent space
+    over the overlap's tokens, everything else stays bit-identical, and the
+    merged video stream is returned for a single downstream decode. The AV
+    latents' audio streams are ignored."""
+
+    DISPLAY_NAME = "Blend AV Latents H3 (QQ)"
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3BlendAVLatents",
+            display_name="Blend AV Latents H3 (QQ)",
+            category="QQ/conditioning/minimax",
+            description="Merge two overlapping MiniMax H3 chunk latents into one latent, like LTX Linear transition with overlap but counting the overlap in pixel frames (22 -> 7 tokens, no guessing). The overlap crossfades in latent space; decode the output once with a standard VAE Decode. Feed overlap_frames from Split S2 Guide H3's overlap output.",
+            inputs=[
+                io.Latent.Input("av_a", tooltip="First chunk AV latent, the earlier part of the video; only its video stream is used."),
+                io.Latent.Input("av_b", tooltip="Second chunk AV latent, the later part; its first overlap_frames overlap chunk A's tail. Only its video stream is used."),
+                io.Int.Input("overlap_frames", default=22, min=1, max=2048, step=1,
+                             tooltip="Pixel frames the two chunks share; the last ones of A fade into the first ones of B over the matching latent tokens."),
+                io.Combo.Input("blend_mode", options=["linear", "norm_lerp", "slerp", "smoothstep", "norm_smoothstep"], default="linear",
+                               tooltip="Crossfade math over the shared tokens: plain linear ramp; norm_lerp restores the magnitude the linear average loses mid-fade (no soft dip); slerp moves along the arc between tokens instead of the chord; smoothstep only reshapes the ramp timing; norm_smoothstep combines both."),
+            ],
+            outputs=[
+                io.Latent.Output(display_name="latent",
+                                tooltip="The merged video stream: chunk A, the crossfade, then chunk B. Decode it once with a standard VAE Decode."),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, av_a, av_b, overlap_frames=22, blend_mode="linear") -> io.NodeOutput:
+        video_a = _av_streams(av_a)[0]
+        video_b = _av_streams(av_b)[0]
+        if video_a.shape[0] != video_b.shape[0] or video_a.shape[1:] != video_b.shape[1:]:
+            raise ValueError("the two chunk latents do not share the same video latent shape {} vs {}".format(
+                tuple(video_a.shape), tuple(video_b.shape)))
+
+        # The overlap in video latent tokens: tokens intersecting the first
+        # overlap_frames of chunk B's period-aligned frame range.
+        tok_a, tok_b = video_a.shape[2], video_b.shape[2]
+        offsets = [0]
+        while offsets[-1] < overlap_frames:
+            offsets.append(offsets[-1] + FRAME_PER_TOKEN[(len(offsets) - 1) % 5])
+        overlap = min(bisect.bisect_left(offsets, overlap_frames), tok_a, tok_b)
+        tail_a = video_a[:, :, tok_a - overlap:]
+        head_b = video_b[:, :, :overlap]
+        alpha = (torch.arange(1, overlap + 1, device=video_a.device, dtype=video_a.dtype) / (overlap + 1)).view(1, 1, overlap, 1, 1)
+        if blend_mode in ("smoothstep", "norm_smoothstep"):
+            alpha = alpha * alpha * (3.0 - 2.0 * alpha)
+        blended = tail_a * (1.0 - alpha) + head_b * alpha
+        if blend_mode in ("norm_lerp", "norm_smoothstep"):
+            # the linear average loses magnitude mid-fade; scale it to the
+            # interpolated token norm so the middle keeps its energy
+            norm = (1.0 - alpha) * torch.linalg.vector_norm(tail_a, dim=1, keepdim=True) \
+                + alpha * torch.linalg.vector_norm(head_b, dim=1, keepdim=True)
+            blended = blended * norm / torch.linalg.vector_norm(blended, dim=1, keepdim=True).clamp(min=1e-6)
+        elif blend_mode == "slerp":
+            na = tail_a / torch.linalg.vector_norm(tail_a, dim=1, keepdim=True).clamp(min=1e-6)
+            nb = head_b / torch.linalg.vector_norm(head_b, dim=1, keepdim=True).clamp(min=1e-6)
+            omega = torch.acos((na * nb).sum(dim=1, keepdim=True).clamp(-1.0 + 1e-6, 1.0 - 1e-6))
+            s = omega.sin().clamp(min=1e-4)
+            arc = (1.0 - alpha) * omega / s * tail_a + alpha * omega / s * head_b
+            blended = torch.where(s > 1e-4, arc, blended)
+        merged = torch.cat([video_a[:, :, :tok_a - overlap], blended, video_b[:, :, overlap:]], dim=2)
+        return io.NodeOutput({"samples": merged})

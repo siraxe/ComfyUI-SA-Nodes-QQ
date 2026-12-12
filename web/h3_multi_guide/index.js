@@ -20,6 +20,7 @@ import { H3Timeline } from "./timeline.js";
 
 const NODE_TYPE = "H3MultiGuide";
 const INPUT_NODE_TYPE = "H3MultiGuideInput";
+const SPLIT_NODE_TYPE = "H3SplitS2Guide";
 const VALUES_WIDGET = "guide_images";
 const FRAMES_WIDGET = "timeline_frames";
 const BLEND_WIDGET = "timeline_blend";
@@ -1213,7 +1214,7 @@ app.registerExtension({
 
     async nodeCreated(node) {
         const type = node.comfyClass ?? node.type;
-        if (type === INPUT_NODE_TYPE) {
+        if (type === INPUT_NODE_TYPE || type === SPLIT_NODE_TYPE) {
             // Classic dark node look, not the colored-by-slot default.
             node.color = "#333333";
             node.bgcolor = "#353535";
