@@ -19,9 +19,11 @@ import { api } from "../../../scripts/api.js";
 import { H3Timeline } from "./timeline.js";
 
 const NODE_TYPE = "H3MultiGuide";
+const INPUT_NODE_TYPE = "H3MultiGuideInput";
 const VALUES_WIDGET = "guide_images";
 const FRAMES_WIDGET = "timeline_frames";
 const BLEND_WIDGET = "timeline_blend";
+const S2_WIDGET = "timeline_s2";
 
 const MIN_ROWS = 3;
 const DEFAULT_ROWS = 3;
@@ -477,6 +479,9 @@ class GuideGrid {
         this.maxFrames = null;
         // Fired after any change that affects the timeline markers.
         this.onChange = null;
+        // Fired on shift+click of a placed cell's grip: jump the playhead to
+        // the image's first placement.
+        this.onLocate = null;
 
         // Cells with an active crop preview; several can be on at once, so a
         // preview stays visible while another cell's crop is edited.
@@ -625,9 +630,12 @@ class GuideGrid {
     createGrip(cell, index) {
         const grip = document.createElement("div");
         grip.className = "qq-multi-guide__grip";
-        grip.title = cell.name ? "Drag to the timeline to place this image" : "";
+        grip.title = cell.name ? "Drag to the timeline to place this image; Shift+click: jump the playhead to its first placement" : "";
         if (!cell.name) return grip;
 
+        grip.addEventListener("click", (event) => {
+            if (event.shiftKey && cell.frames.length) this.onLocate?.(Math.min(...cell.frames));
+        });
         grip.draggable = true;
         grip.addEventListener("dragstart", (event) => {
             event.dataTransfer?.setData("text/qq-guide-cell", String(index));
@@ -708,14 +716,17 @@ class GuideGrid {
                 const legacy = Number(cell?.frame);
                 if (Number.isFinite(legacy) && legacy >= 1) frames = [Math.round(legacy)];
             }
+            const crop = {
+                x: Number(cell?.crop?.x ?? DEFAULT_CROP.x),
+                y: Number(cell?.crop?.y ?? DEFAULT_CROP.y),
+                w: Number(cell?.crop?.w ?? DEFAULT_CROP.w),
+                h: Number(cell?.crop?.h ?? DEFAULT_CROP.h),
+            };
+            const rotation = Number(cell?.crop?.r ?? 0);
+            if (rotation) crop.r = rotation;
             return {
                 name: typeof cell?.name === "string" ? cell.name : "",
-                crop: {
-                    x: Number(cell?.crop?.x ?? DEFAULT_CROP.x),
-                    y: Number(cell?.crop?.y ?? DEFAULT_CROP.y),
-                    w: Number(cell?.crop?.w ?? DEFAULT_CROP.w),
-                    h: Number(cell?.crop?.h ?? DEFAULT_CROP.h),
-                },
+                crop,
                 frames,
                 ...(cell?.open === true ? { open: true } : {}),
             };
@@ -1025,6 +1036,29 @@ class GuideGrid {
                 start: this.cropPosFromEvent(index, event, true),
             };
         });
+        // Dragging from outside the box rotates it around its center.
+        body.addEventListener("pointerdown", (event) => {
+            if (event.button !== 0) return;
+            if (event.target instanceof Element
+                && event.target.closest(".qq-multi-guide__cropbox")) return;
+            event.preventDefault();
+            const crop = this.cells[index].crop;
+            const pos = this.cropPosFromEvent(index, event, true);
+            const entry = this._cropBoxes.get(index);
+            const center = {
+                x: entry.rect.x + crop.x * entry.rect.w,
+                y: entry.rect.y + crop.y * entry.rect.h,
+            };
+            const px = entry.rect.x + pos.x * entry.rect.w;
+            const py = entry.rect.y + pos.y * entry.rect.h;
+            this._cropDrag = {
+                cell: index,
+                type: "rotate",
+                initial: { ...crop },
+                center,
+                startAngle: Math.atan2(py - center.y, px - center.x),
+            };
+        });
         body.appendChild(box);
         this._cropBoxes.set(index, { box, body, img, rect: this.cropContentRect(body, img) });
         this.updateCropBox(index);
@@ -1064,12 +1098,25 @@ class GuideGrid {
         const drag = this._cropDrag;
         if (!drag) return;
         const crop = this.cells[drag.cell].crop;
-        const pos = this.cropPosFromEvent(drag.cell, event);
+        // Rotation needs the raw position; the others clamp against the image.
+        const pos = this.cropPosFromEvent(drag.cell, event, drag.type === "rotate");
         const init = drag.initial;
         const halfW = init.w / 2;
         const halfH = init.h / 2;
 
-        if (drag.type === "move") {
+        if (drag.type === "rotate") {
+            const entry = this._cropBoxes.get(drag.cell);
+            const px = entry.rect.x + pos.x * entry.rect.w;
+            const py = entry.rect.y + pos.y * entry.rect.h;
+            let angle = (init.r ?? 0)
+                + (Math.atan2(py - drag.center.y, px - drag.center.x) - drag.startAngle) * 180 / Math.PI;
+            if (event.shiftKey) {
+                // Near a right angle (10deg), lock to it.
+                const right = Math.round(angle / 90) * 90;
+                if (Math.abs(angle - right) <= 10) angle = right;
+            }
+            crop.r = ((angle % 360) + 540) % 360 - 180;
+        } else if (drag.type === "move") {
             crop.x = clamp(init.x + pos.x - drag.start.x, halfW, 1 - halfW);
             crop.y = clamp(init.y + pos.y - drag.start.y, halfH, 1 - halfH);
         } else {
@@ -1099,6 +1146,7 @@ class GuideGrid {
         entry.box.style.top = `${rect.y + (crop.y - crop.h / 2) * rect.h}px`;
         entry.box.style.width = `${crop.w * rect.w}px`;
         entry.box.style.height = `${crop.h * rect.h}px`;
+        entry.box.style.transform = crop.r ? `rotate(${crop.r}deg)` : "";
     }
 
     refreshCropBoxes() {
@@ -1155,11 +1203,23 @@ function readBlend(node) {
     return Number.isFinite(value) ? value : null;
 }
 
+function readS2Mode(node) {
+    const widget = node.widgets?.find((w) => w.name === S2_WIDGET);
+    return typeof widget?.value === "string" && widget.value ? widget.value : null;
+}
+
 app.registerExtension({
     name: "SA.H3MultiGuide",
 
     async nodeCreated(node) {
-        if ((node.comfyClass ?? node.type) !== NODE_TYPE) return;
+        const type = node.comfyClass ?? node.type;
+        if (type === INPUT_NODE_TYPE) {
+            // Classic dark node look, not the colored-by-slot default.
+            node.color = "#333333";
+            node.bgcolor = "#353535";
+            return;
+        }
+        if (type !== NODE_TYPE) return;
         ensureStyles();
 
         // Classic dark node look, not the colored-by-slot default.
@@ -1179,9 +1239,9 @@ app.registerExtension({
         if (saved) grid.restore(saved);
         else grid.syncWidget();
 
-        // The guide_images, timeline_frames, and timeline_blend widgets are
-        // driven by the UI; hide their native controls on the classic canvas.
-        for (const name of [VALUES_WIDGET, FRAMES_WIDGET, BLEND_WIDGET]) {
+        // The guide_images and timeline_* widgets are driven by the UI; hide
+        // their native controls on the classic canvas.
+        for (const name of [VALUES_WIDGET, FRAMES_WIDGET, BLEND_WIDGET, S2_WIDGET]) {
             const widget = node.widgets?.find((w) => w.name === name);
             if (widget) {
                 widget.computeSize = () => [0, 0];
@@ -1212,8 +1272,17 @@ app.registerExtension({
             if (widget) widget.value = blend;
         };
         timeline.setBlend(readBlend(node) ?? 1);
+        timeline.onS2Mode = (mode) => {
+            const widget = node.widgets?.find((w) => w.name === S2_WIDGET);
+            if (widget) widget.value = mode;
+        };
+        timeline.setS2Mode(readS2Mode(node) ?? "All");
         timeline.onDrop = (cellIndex, frame, shift, fromFrame) => grid.placeCell(cellIndex, frame, shift, fromFrame);
         timeline.onActiveCells = (cells) => grid.setActiveCells(cells);
+        grid.onLocate = (frame) => {
+            timeline.current = frame;
+            timeline.draw();
+        };
         timeline.onDelete = (cellIndex, fromFrame) => grid.unassignCell(cellIndex, fromFrame);
         timeline.onStretch = (direction) => {
             const oldLen = timeline.frames;
@@ -1301,6 +1370,8 @@ app.registerExtension({
             }
             const blend = readBlend(this);
             if (blend != null) timeline.setBlend(blend);
+            const s2Mode = readS2Mode(this);
+            if (s2Mode != null) timeline.setS2Mode(s2Mode);
             return result;
         };
 

@@ -1242,7 +1242,7 @@ export function installImagePicker(node) {
 
     // The picker's crop overlay drives the crop_* widgets; hide their native
     // controls on the classic canvas.
-    for (const name of ["crop_enabled", "crop_x", "crop_y", "crop_w", "crop_h"]) {
+    for (const name of ["crop_enabled", "crop_x", "crop_y", "crop_w", "crop_h", "crop_angle"]) {
         const widget = node.widgets.find((candidate) => candidate.name === name);
         if (widget) {
             widget.computeSize = () => [0, 0];

@@ -13,6 +13,8 @@ const MIN_FRAMES = 22;
 // 22 + 17*57: the largest 17k+5 length under 1000.
 const MAX_FRAMES = 991;
 const DEFAULT_FRAMES = 124;
+// Which guides get encoded for positive_s2: all, first, last, first+last.
+const S2_MODES = ["All", "F", "L", "FL"];
 const PLAYBACK_FPS = 24;
 const THUMB_SIZE = 20;
 
@@ -119,7 +121,23 @@ export class H3Timeline {
         this.blendInput.title = "Frames blended on each side of an anchor in the preview: 80% opacity at the first step, easing to 20% at the blend edge";
         this.blendInput.addEventListener("change", () => this.setBlend(this.blendInput.value));
 
-        header.append(label, this.decBtn, this.input, this.incBtn, this.orientBtn, this.stretchBtn, this.squashBtn, this.blendInput);
+        // s2 guide selection: all placed guides, only the first, only the
+        // last, or first+last.
+        this.s2Mode = "All";
+        this.s2Label = document.createElement("span");
+        this.s2Label.className = "qq-multi-timeline__label";
+        this.s2Label.textContent = "s2:";
+        this.s2Btn = document.createElement("button");
+        this.s2Btn.type = "button";
+        this.s2Btn.className = "qq-multi-timeline__orient";
+        this.s2Btn.title = "Which guides are encoded for positive_s2: all, only the first, only the last, or first+last";
+        this.s2Btn.addEventListener("click", () => {
+            const next = S2_MODES[(S2_MODES.indexOf(this.s2Mode) + 1) % S2_MODES.length];
+            this.setS2Mode(next);
+        });
+        this._updateS2Btn();
+
+        header.append(label, this.decBtn, this.input, this.incBtn, this.orientBtn, this.stretchBtn, this.squashBtn, this.blendInput, this.s2Label, this.s2Btn);
 
         this.preview = document.createElement("canvas");
         this.preview.className = "qq-multi-timeline__preview";
@@ -231,6 +249,20 @@ export class H3Timeline {
         this.blendInput.value = String(this.blend);
     }
 
+    setS2Mode(mode) {
+        if (!S2_MODES.includes(mode)) mode = "All";
+        if (mode !== this.s2Mode) {
+            this.s2Mode = mode;
+            this.onS2Mode?.(mode);
+        }
+        this._updateS2Btn();
+    }
+
+    _updateS2Btn() {
+        this.s2Btn.textContent = this.s2Mode;
+        this.s2Btn.dataset.orientation = "horizontal";
+    }
+
     toggleOrientation() {
         this.orientation = this.orientation === "horizontal" ? "vertical" : "horizontal";
         this._updateOrientBtn();
@@ -282,11 +314,13 @@ export class H3Timeline {
     }
 
     // Source rect a marker's crop resolves to on its cached thumb, or null
-    // when the crop covers the full frame.
+    // when the crop covers the full frame unrotated.
     markerSource(marker) {
         const crop = marker.crop;
+        const angle = ((Number(crop?.r) || 0) * Math.PI) / 180;
         if (!crop || (crop.w >= 1 && crop.h >= 1
-            && Math.abs(crop.x - 0.5) < 1e-6 && Math.abs(crop.y - 0.5) < 1e-6)) {
+            && Math.abs(crop.x - 0.5) < 1e-6 && Math.abs(crop.y - 0.5) < 1e-6
+            && !angle)) {
             return null;
         }
         const img = this._thumb(marker.name);
@@ -296,6 +330,9 @@ export class H3Timeline {
             sy: (crop.y - crop.h / 2) * img.naturalHeight,
             sw: crop.w * img.naturalWidth,
             sh: crop.h * img.naturalHeight,
+            cx: crop.x * img.naturalWidth,
+            cy: crop.y * img.naturalHeight,
+            angle,
         };
     }
 
@@ -701,6 +738,21 @@ export class H3Timeline {
             // The crop region is what the backend encodes; blit just that
             // sub-rectangle of the cached thumb, contain-fit like the rest.
             const src = this.markerSource(marker);
+            if (src && src.angle) {
+                // Tilted crop: the stage shows the region upright, so rotate
+                // the image by -angle, scaled so the crop rect fills the stage.
+                const k = sw / src.sw;
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(sx, sy, sw, sh);
+                ctx.clip();
+                ctx.translate(sx + sw / 2, sy + sh / 2);
+                ctx.rotate(-src.angle);
+                ctx.scale(k, k);
+                ctx.drawImage(img, -src.cx, -src.cy);
+                ctx.restore();
+                continue;
+            }
             const iw = src ? src.sw : img.naturalWidth;
             const ih = src ? src.sh : img.naturalHeight;
             const scale = Math.min(sw / iw, sh / ih);

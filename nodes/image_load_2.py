@@ -15,10 +15,12 @@ serialization and backend execution.
 """
 
 import asyncio
+import math
 import os
 import subprocess
 import sys
 
+import torch
 import folder_paths
 from aiohttp import web
 from comfy_api.latest import ComfyAPI, io
@@ -29,6 +31,34 @@ __all__ = ["LoadImage2"]
 
 IMAGE_LIST_ROUTE = "/qq_load_image_2/files"
 IMAGE_OPEN_DIR_ROUTE = "/qq_load_image_2/open_dir"
+
+
+def _rotate_crop(image, mask, crop_x, crop_y, crop_w, crop_h, angle):
+    """Sample the crop box rotated by angle (degrees) around its center, so the
+    output is the upright view of the tilted region; black outside the image."""
+    height, width = image.shape[-3:-1]
+    theta = math.radians(angle)
+    cos_a, sin_a = math.cos(theta), math.sin(theta)
+    half_w = crop_w * width / 2
+    half_h = crop_h * height / 2
+    out_w = max(1, int(round(crop_w * width)))
+    out_h = max(1, int(round(crop_h * height)))
+    grid_theta = torch.tensor(
+        [[2 * cos_a * half_w / width, -2 * sin_a * half_h / width, 2 * crop_x - 1 + 1 / width],
+         [2 * sin_a * half_w / height, 2 * cos_a * half_h / height, 2 * crop_y - 1 + 1 / height]],
+        dtype=torch.float32, device=image.device,
+    ).unsqueeze(0).expand(image.shape[0], 2, 3)
+    grid = torch.nn.functional.affine_grid(
+        grid_theta, (image.shape[0], 1, out_h, out_w), align_corners=False,
+    ).to(dtype=image.dtype)
+    rotated = torch.nn.functional.grid_sample(
+        image.permute(0, 3, 1, 2), grid, padding_mode="zeros", align_corners=False,
+    ).permute(0, 2, 3, 1)
+    if mask.shape[-2:] == (height, width):
+        mask = torch.nn.functional.grid_sample(
+            mask.unsqueeze(1), grid, padding_mode="zeros", align_corners=False,
+        ).squeeze(1)
+    return rotated, mask
 
 
 def _input_image_names():
@@ -51,6 +81,7 @@ class LoadImage2(LoadImage):
                      "crop_y": ("FLOAT", {"default": 0.5, "min": 0, "max": 1, "step": 0.01}),
                      "crop_w": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 1, "step": 0.01}),
                      "crop_h": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 1, "step": 0.01}),
+                     "crop_angle": ("FLOAT", {"default": 0.0, "min": -180.0, "max": 180.0, "step": 0.1}),
                     },
                 }
 
@@ -66,19 +97,31 @@ class LoadImage2(LoadImage):
     RETURN_TYPES = ("IMAGE", "MASK", "STRING")
     RETURN_NAMES = ("IMAGE", "MASK", "name")
 
-    def load_image(self, image, crop_enabled=False, crop_x=0.5, crop_y=0.5, crop_w=1.0, crop_h=1.0):
+    # IS_CHANGED is called with every widget input as a kwarg; the inherited
+    # core signature only accepts `image`, which would raise and mark the node
+    # always-changed (NaN fingerprint). Crop values are part of the input
+    # signature separately, so only the file needs to be fingerprinted here.
+    @classmethod
+    def IS_CHANGED(s, image, crop_enabled=False, crop_x=0.5, crop_y=0.5, crop_w=1.0, crop_h=1.0, crop_angle=0.0):
+        return super().IS_CHANGED(image)
+
+    def load_image(self, image, crop_enabled=False, crop_x=0.5, crop_y=0.5, crop_w=1.0, crop_h=1.0, crop_angle=0.0):
         out_image, out_mask = super().load_image(image)
         if crop_enabled:
             height, width = out_image.shape[-3:-1]
-            left = max(0, int(round((crop_x - crop_w / 2) * width)))
-            top = max(0, int(round((crop_y - crop_h / 2) * height)))
-            right = min(width, int(round((crop_x + crop_w / 2) * width)))
-            bottom = min(height, int(round((crop_y + crop_h / 2) * height)))
-            out_image = out_image[..., top:bottom, left:right, :]
-            # Real masks share the image dimensions; the no-alpha placeholder
-            # mask is small and unrelated, so it is left alone.
-            if out_mask.shape[-2:] == (height, width):
-                out_mask = out_mask[..., top:bottom, left:right]
+            if abs(crop_angle) > 1e-6:
+                out_image, out_mask = _rotate_crop(
+                    out_image, out_mask, crop_x, crop_y, crop_w, crop_h, crop_angle)
+            else:
+                left = max(0, int(round((crop_x - crop_w / 2) * width)))
+                top = max(0, int(round((crop_y - crop_h / 2) * height)))
+                right = min(width, int(round((crop_x + crop_w / 2) * width)))
+                bottom = min(height, int(round((crop_y + crop_h / 2) * height)))
+                out_image = out_image[..., top:bottom, left:right, :]
+                # Real masks share the image dimensions; the no-alpha placeholder
+                # mask is small and unrelated, so it is left alone.
+                if out_mask.shape[-2:] == (height, width):
+                    out_mask = out_mask[..., top:bottom, left:right]
         return (out_image, out_mask, os.path.splitext(os.path.basename(image))[0])
 
 
