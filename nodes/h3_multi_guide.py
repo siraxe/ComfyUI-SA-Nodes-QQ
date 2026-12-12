@@ -262,12 +262,6 @@ class H3MultiGuideInput(io.ComfyNode):
         return io.NodeOutput(out, latent)
 
 
-def _add_keyframes(positive, keyframes):
-    """Append already-encoded keyframe dicts to one stage's conditioning."""
-    all_keyframes = list(positive[0][1].get("minimax_keyframes", [])) + keyframes
-    return node_helpers.conditioning_set_values(positive, {"minimax_keyframes": all_keyframes})
-
-
 def _part_frames(frame_count, parts):
     """frame_count / parts rounded up to the model's 5 + 17k frame grid (124 / 2 -> 73)."""
     part = math.ceil(frame_count / parts)
@@ -347,7 +341,8 @@ class H3SplitS2Guide(io.ComfyNode):
             "audio_frames": [round(start * FRAME_RESCALE), round(end * FRAME_RESCALE)],
         }
         overlap = starts[part - 1] + chunk - start if part > 0 else 0
-        return io.NodeOutput(_add_keyframes(positive_s2, kept), s2g_out, overlap)
+        return io.NodeOutput(node_helpers.conditioning_set_values(positive_s2, {"minimax_keyframes": kept}),
+                             s2g_out, overlap)
 
 
 class H3SeparateAVLatent(io.ComfyNode):
