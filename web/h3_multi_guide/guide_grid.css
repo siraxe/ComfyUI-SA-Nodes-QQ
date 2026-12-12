@@ -105,6 +105,16 @@
     opacity: 1;
 }
 
+/* Grip of the cell anchored nearest the playhead (ties included). */
+.qq-multi-guide__grip.is-active {
+    background-image: repeating-linear-gradient(
+        to bottom,
+        #2cc6ff 0 1px,
+        transparent 1px 4px
+    );
+    opacity: 1;
+}
+
 .qq-multi-guide__body {
     position: relative;
     flex: 1 1 auto;

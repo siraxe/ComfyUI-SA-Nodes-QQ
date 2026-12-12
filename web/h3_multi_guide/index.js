@@ -755,6 +755,17 @@ class GuideGrid {
         return null;
     }
 
+    /** Header grips of the cells anchored nearest the playhead turn blue. */
+    setActiveCells(cells) {
+        const active = new Set(cells);
+        this.gridEl.querySelectorAll(".qq-multi-guide__grip.is-active")
+            .forEach((grip) => grip.classList.remove("is-active"));
+        for (const index of active) {
+            this.gridEl.children[index]?.querySelector(".qq-multi-guide__grip")
+                ?.classList.add("is-active");
+        }
+    }
+
     /** Drop/move rules, one placement per frame:
      *  - plain drop: add a placement; a drop onto an occupied frame evicts
      *    that placement only (the image stays in its grid cell).
@@ -1202,6 +1213,7 @@ app.registerExtension({
         };
         timeline.setBlend(readBlend(node) ?? 1);
         timeline.onDrop = (cellIndex, frame, shift, fromFrame) => grid.placeCell(cellIndex, frame, shift, fromFrame);
+        timeline.onActiveCells = (cells) => grid.setActiveCells(cells);
         timeline.onDelete = (cellIndex, fromFrame) => grid.unassignCell(cellIndex, fromFrame);
         timeline.onStretch = (direction) => {
             const oldLen = timeline.frames;

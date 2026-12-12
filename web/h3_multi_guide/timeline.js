@@ -37,6 +37,9 @@ export class H3Timeline {
         this._scrubbing = false;
         this._playHover = false;
         this.markers = [];
+        // Cells anchored nearest the playhead, pushed to the grid on change.
+        this.onActiveCells = null;
+        this._activeCellsKey = "";
         // {frame, name} preview while dragging a marker or hovering a drop.
         this._ghost = null;
         this._markerDrag = null;
@@ -258,6 +261,24 @@ export class H3Timeline {
     _thumb(name) {
         const img = this._thumbs.get(name);
         return img?.complete && img.naturalWidth ? img : null;
+    }
+
+    // Cells whose anchor is nearest the playhead; ties keep every cell at
+    // that distance.
+    nearestCells() {
+        const current = Math.floor(this.current);
+        let best = Infinity;
+        const cells = [];
+        for (const marker of this.markers) {
+            const distance = Math.abs(marker.frame - current);
+            if (distance > best) continue;
+            if (distance < best) {
+                best = distance;
+                cells.length = 0;
+            }
+            if (!cells.includes(marker.cell)) cells.push(marker.cell);
+        }
+        return cells;
     }
 
     // Source rect a marker's crop resolves to on its cached thumb, or null
@@ -600,6 +621,13 @@ export class H3Timeline {
         ctx.fillStyle = "#ddd";
         ctx.font = `${Math.max(14, layout.playSize * 0.8)}px Sans-Serif`;
         ctx.fillText(`${Math.floor(this.current)}/${this.frames}`, layout.counterX, midY);
+
+        const cells = this.nearestCells();
+        const key = cells.join(",");
+        if (key !== this._activeCellsKey) {
+            this._activeCellsKey = key;
+            this.onActiveCells?.(cells);
+        }
 
         this.drawPreview();
     }
