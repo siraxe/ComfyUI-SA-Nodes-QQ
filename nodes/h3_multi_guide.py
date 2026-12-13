@@ -17,6 +17,9 @@ the stage-1 latent, and positive_s2 against the optional latent_s2 (hires
 second stage). Without latent_s2, positive_s2 passes the incoming positive
 through unchanged, skipping the second encode.
 
+H3SplitS2GuideV2 does the same split but returns every chunk's conditioning,
+spec, and overlap at once in one s2g_out dict, for loop-driven pipelines.
+
 H3SplitS2Guide post-processes the positive_s2 output: it splits the timeline
 into overlapping chunks (chunk length = frames / split_to rounded up to the
 model's 5 + 17k frame grid, 124 / 2 -> 73) and emits one chunk's conditioning
@@ -43,8 +46,8 @@ from comfy.ldm.minimax.model import FRAME_PER_TOKEN, FRAME_RESCALE
 from .h3_masked_guide import _read_av_latent, _resize
 from .image_load_2 import LoadImage2
 
-__all__ = ["H3MultiGuide", "H3MultiGuideInput", "H3SplitS2Guide", "H3SeparateAVLatent",
-           "H3BlendAVLatents"]
+__all__ = ["H3MultiGuide", "H3MultiGuideInput", "H3SplitS2Guide", "H3SplitS2GuideV2",
+           "H3SeparateAVLatent", "H3BlendAVLatents"]
 
 
 def _read_cells(guide_images):
@@ -200,6 +203,21 @@ class H3MultiGuide(io.ComfyNode):
             positive = _with_keyframes(positive, guides, vae, latent["samples"])
         return io.NodeOutput(positive, positive_s2, image_s2)
 
+    @classmethod
+    def fingerprint_inputs(cls, guide_images="", timeline_s2="All", **kwargs):
+        # Only the placed guides shape the output: grid layout, empty and pool
+        # cells, and the timeline_frames/blend UI state must not bust the
+        # cache. Same placement rules as execute.
+        entries = _read_cells(guide_images)
+        placed = [(entry["name"], entry["crop"], frame)
+                  for entry in entries for frame in entry["frames"]]
+        if placed:
+            placed.sort(key=lambda item: item[2])
+            return (timeline_s2, placed)
+        # Nothing placed: the even-spread fallback reads every pool entry,
+        # in cell order.
+        return (timeline_s2, [(entry["name"], entry["crop"]) for entry in entries])
+
 
 def _mp_size(width, height, mp):
     """Image size scaled to mp megapixels, aspect kept, sides rounded to 32."""
@@ -263,9 +281,74 @@ class H3MultiGuideInput(io.ComfyNode):
 
 
 def _part_frames(frame_count, parts):
-    """frame_count / parts rounded up to the model's 5 + 17k frame grid (124 / 2 -> 73)."""
+    """Chunk length tiling frame_count with parts overlapping parts: the
+    smallest 5 + 17k chunk whose uniform overlap is a valid 17k + 5 clip,
+    preferring a 22 frame overlap for strong part continuation (124 / 2 ->
+    73 overlapping by 22, 158 / 3 -> 90 overlapping by 56). Without a real
+    split that reaches 22 it falls back to a 5 frame overlap, then to the
+    plain per-part minimum."""
+    if parts == 1:
+        return 5 + 17 * max(0, math.ceil((frame_count - 5) / 17))
+    for overlap_target in (22, 5):
+        wanted = math.ceil((frame_count + (parts - 1) * overlap_target) / parts)
+        chunk = 5 + 17 * max(0, math.ceil((wanted - 5) / 17))
+        while chunk < frame_count:
+            overlap, rest = divmod(parts * chunk - frame_count, parts - 1)
+            if rest == 0 and overlap >= overlap_target and (overlap - 5) % 17 == 0:
+                return chunk
+            chunk += 17
     part = math.ceil(frame_count / parts)
     return 5 + 17 * max(0, math.ceil((part - 5) / 17))
+
+
+def _chunk_starts(s2_frames, chunk, split_to):
+    # Start on the 17-frame token period: a mid-token start would snap the
+    # actual latent slice to another frame than the conditioning assumes.
+    # Chunk lengths are 17k + 5, so a snapped start ends on a boundary
+    # too. The last part pins to the exact end instead; with a grid
+    # s2_frames (17k + 5) its start is a multiple of 17 anyway.
+    if split_to > 1:
+        step = (s2_frames - chunk) // (split_to - 1)
+        starts = [p * step // 17 * 17 for p in range(split_to - 1)] + [s2_frames - chunk]
+        if any(next_start >= prev_start + chunk for prev_start, next_start in zip(starts, starts[1:])):
+            raise ValueError(
+                "split_to {} cannot cover {} frames with overlapping {} frame chunks; use fewer parts".format(
+                    split_to, s2_frames, chunk))
+        return starts
+    return [0]
+
+
+def _chunk_output(positive_s2, s2_frames, chunk, starts, part):
+    """One chunk's re-indexed conditioning, its s2g spec, and its overlap
+    with the previous part. The keyframe encodings are reused, nothing is
+    re-encoded."""
+    split_to = len(starts)
+    start = starts[part]
+    kept = []
+    for keyframe in positive_s2[0][1].get("minimax_keyframes", []):
+        index = keyframe["resolved_frame_index"]
+        if start <= index < start + chunk:
+            kept.append({**keyframe, "resolved_frame_index": index - start})
+
+    # The chunk's slice ranges on both latent streams: video tokens cover
+    # pixel frames on the 1 + 4*4k token grid, audio latent frames run at
+    # FRAME_RESCALE per pixel frame on the shared time axis.
+    end = start + chunk
+    offsets = [0]
+    while offsets[-1] < end:
+        offsets.append(offsets[-1] + FRAME_PER_TOKEN[(len(offsets) - 1) % 5])
+    spec = {
+        "s2_frames": s2_frames, "split_to": split_to, "select": part + 1,
+        "chunk": chunk,
+        "overlap_prev": [start, starts[part - 1] + chunk] if part > 0 else None,
+        "overlap_next": [starts[part + 1], end] if part + 1 < split_to else None,
+        "video_frames": [start, end],
+        "video_tokens": [bisect.bisect_right(offsets, start) - 1, bisect.bisect_left(offsets, end)],
+        "audio_frames": [round(start * FRAME_RESCALE), round(end * FRAME_RESCALE)],
+    }
+    overlap = starts[part - 1] + chunk - start if part > 0 else 0
+    cond = node_helpers.conditioning_set_values(positive_s2, {"minimax_keyframes": kept})
+    return cond, spec, overlap
 
 
 class H3SplitS2Guide(io.ComfyNode):
@@ -307,42 +390,53 @@ class H3SplitS2Guide(io.ComfyNode):
         split_to = max(1, int(split_to))
         part = min(max(int(select), 1), split_to) - 1
         chunk = min(_part_frames(s2_frames, split_to), s2_frames)
-        # Start on the 17-frame token period: a mid-token start would snap the
-        # actual latent slice to another frame than the conditioning assumes.
-        # Chunk lengths are 17k + 5, so a snapped start ends on a boundary
-        # too. The last part pins to the exact end instead; with a grid
-        # s2_frames (17k + 5) its start is a multiple of 17 anyway.
-        if split_to > 1:
-            step = (s2_frames - chunk) // (split_to - 1)
-            starts = [p * step // 17 * 17 for p in range(split_to - 1)] + [s2_frames - chunk]
-        else:
-            starts = [0]
-        start = starts[part]
-        kept = []
-        for keyframe in positive_s2[0][1].get("minimax_keyframes", []):
-            index = keyframe["resolved_frame_index"]
-            if start <= index < start + chunk:
-                kept.append({**keyframe, "resolved_frame_index": index - start})
+        starts = _chunk_starts(s2_frames, chunk, split_to)
+        cond, spec, overlap = _chunk_output(positive_s2, s2_frames, chunk, starts, part)
+        return io.NodeOutput(cond, spec, overlap)
 
-        # The chunk's slice ranges on both latent streams: video tokens cover
-        # pixel frames on the 1 + 4*4k token grid, audio latent frames run at
-        # FRAME_RESCALE per pixel frame on the shared time axis.
-        end = start + chunk
-        offsets = [0]
-        while offsets[-1] < end:
-            offsets.append(offsets[-1] + FRAME_PER_TOKEN[(len(offsets) - 1) % 5])
-        s2g_out = {
-            "s2_frames": s2_frames, "split_to": split_to, "select": part + 1,
-            "chunk": chunk,
-            "overlap_prev": [start, starts[part - 1] + chunk] if part > 0 else None,
-            "overlap_next": [starts[part + 1], end] if part + 1 < split_to else None,
-            "video_frames": [start, end],
-            "video_tokens": [bisect.bisect_right(offsets, start) - 1, bisect.bisect_left(offsets, end)],
-            "audio_frames": [round(start * FRAME_RESCALE), round(end * FRAME_RESCALE)],
-        }
-        overlap = starts[part - 1] + chunk - start if part > 0 else 0
-        return io.NodeOutput(node_helpers.conditioning_set_values(positive_s2, {"minimax_keyframes": kept}),
-                             s2g_out, overlap)
+
+class H3SplitS2GuideV2(io.ComfyNode):
+    """Splits the multi-guide s2 conditioning into all of its overlapping
+    chunk conditionings at once, for loop- or list-driven multi-pass hires
+    stages."""
+
+    DISPLAY_NAME = "Split S2 Guide H3 v2 (QQ)"
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3SplitS2GuideV2",
+            display_name="Split S2 Guide H3 v2 (QQ)",
+            category="QQ/conditioning/minimax",
+            description="Same chunking as Split S2 Guide H3 (chunk length = frames / split_to rounded up to the model's 5 + 17k frame grid, 124 / 2 -> 73; chunk starts snap to the 17-frame latent token period) but it returns every chunk at once instead of a selected one. The s2g_out dict carries one s2g spec per chunk under chunks, the matching re-indexed chunk conditionings under positive_s2_p, and each chunk's overlap with the previous part under overlap. Feed spec i with conditioning i to Separate AV Latent H3 and the sampler; blend consecutive chunk videos using the overlap values, nothing is re-encoded.",
+            inputs=[
+                io.Conditioning.Input("positive_s2",
+                                      tooltip="s2 conditioning from Add Multi Guide for MiniMax H3, keyframes still on the full-length frame grid."),
+                io.Int.Input("s2_frames", default=124, min=5, max=3600, step=17,
+                             tooltip="Frame count of the s2 latent. Read only to set the chunk length and offsets; the latent itself is not needed here."),
+                io.Int.Input("split_to", default=2, min=1, max=12, step=1,
+                             tooltip="How many overlapping chunks to split the video into."),
+            ],
+            outputs=[
+                io.Dict.Output(display_name="s2g_out",
+                              tooltip="Split spec for every chunk: chunks is the list of per-chunk s2g specs (same shape as the v1 node's s2g_out), positive_s2_p the matching chunk conditionings, overlap each chunk's shared-frame count with the previous part (0 on the first)."),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, positive_s2, s2_frames=124, split_to=2) -> io.NodeOutput:
+        split_to = max(1, int(split_to))
+        chunk = min(_part_frames(s2_frames, split_to), s2_frames)
+        starts = _chunk_starts(s2_frames, chunk, split_to)
+        chunks, specs, overlaps = [], [], []
+        for part in range(split_to):
+            cond, spec, overlap = _chunk_output(positive_s2, s2_frames, chunk, starts, part)
+            chunks.append(cond)
+            specs.append(spec)
+            overlaps.append(overlap)
+        s2g_out = {"s2_frames": s2_frames, "split_to": split_to, "chunk": chunk,
+                   "chunks": specs, "positive_s2_p": chunks, "overlap": overlaps}
+        return io.NodeOutput(s2g_out)
 
 
 class H3SeparateAVLatent(io.ComfyNode):

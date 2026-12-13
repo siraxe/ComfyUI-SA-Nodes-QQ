@@ -653,6 +653,22 @@ export class H3Timeline {
             this.drawThumb(ctx, rect, ghost.name, true);
         }
 
+        // Small frame number under the track for every thumbnail (and the
+        // ghost, in cyan), so placements can be read off the track directly.
+        ctx.font = "9px Sans-Serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const labelY = midY + layout.playSize * 0.6 + 6;
+        const labelX = (frame) => Math.max(layout.trackX, Math.min(frame, layout.trackEnd));
+        for (const marker of this.markers) {
+            ctx.fillStyle = "#999";
+            ctx.fillText(String(marker.frame), labelX(this.frameX(marker.frame, layout)), labelY);
+        }
+        if (this._ghost) {
+            ctx.fillStyle = CYAN;
+            ctx.fillText(String(this._ghost.frame), labelX(this.frameX(this._ghost.frame, layout)), labelY);
+        }
+
         // Frame counter.
         ctx.textAlign = "left";
         ctx.fillStyle = "#ddd";

@@ -102,6 +102,11 @@
 }
 
 .qq-multi-guide__grip:hover {
+    background-image: repeating-linear-gradient(
+        to bottom,
+        #2cc6ff 0 1px,
+        transparent 1px 4px
+    );
     opacity: 1;
 }
 
@@ -138,6 +143,16 @@
     width: 18px;
     height: 18px;
     color: var(--descrip-text, #888);
+    pointer-events: none;
+}
+
+/* A cell header is being dragged over this body: copy target highlight. */
+.qq-multi-guide__body.is-drop-target::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 1.5px dashed #2cc6ff;
+    border-radius: 4px;
     pointer-events: none;
 }
 

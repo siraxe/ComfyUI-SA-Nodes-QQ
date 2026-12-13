@@ -8,7 +8,11 @@
 // list endpoint as Load Image 2) and fills the slot without a name label.
 // Dropping image files on the node imports them: one fills the first empty
 // cell, several reset the grid and fill it from the top left. A drop on one
-// cell replaces that cell's image, keeping its crop and placements.
+// cell replaces that cell's image, keeping its crop and placements. Dragging
+// a cell header onto another cell copies that cell's image and crop there
+// (both cells reference the same input file); onto the timeline it places
+// the image, as before. Hovering a cell header grip and pressing Ctrl+V
+// pastes a clipboard image into that cell.
 //
 // All cells are mirrored into the hidden guide_images STRING widget as a JSON
 // list of {name, crop, frames} objects (plus an `open` flag on cells whose
@@ -528,6 +532,25 @@ class GuideGrid {
             this.setCellImage(this.pickCell, value);
         });
         this.pickCell = null;
+        // Index of the cell whose header grip is under the mouse; the Ctrl+V
+        // paste target.
+        this.hoverGrip = null;
+        // Paste a clipboard image into the hovered grip's cell, like dropping
+        // a file on it. Capture phase so the canvas never sees the paste; a
+        // no-image clipboard falls through to normal paste behavior.
+        this._pasteHandler = (event) => {
+            if (this.hoverGrip == null) return;
+            if (event.target instanceof HTMLElement
+                && event.target.matches("input, textarea, [contenteditable]")) return;
+            const item = [...(event.clipboardData?.items ?? [])]
+                .find((candidate) => candidate.type.startsWith("image/"));
+            const file = item?.getAsFile();
+            if (!file) return;
+            event.preventDefault();
+            event.stopPropagation();
+            void this.importFileToCell(file, this.hoverGrip);
+        };
+        document.addEventListener("paste", this._pasteHandler, true);
 
         this.renderCells();
     }
@@ -600,6 +623,23 @@ class GuideGrid {
             this.pickCell = index;
             this.picker.open();
         });
+        // Drop target for a dragged cell header: copy that cell's image here.
+        body.addEventListener("dragover", (event) => {
+            if (![...(event.dataTransfer?.types ?? [])].includes("text/qq-guide-cell")) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+            body.classList.add("is-drop-target");
+        });
+        body.addEventListener("dragleave", () => body.classList.remove("is-drop-target"));
+        body.addEventListener("drop", (event) => {
+            body.classList.remove("is-drop-target");
+            const raw = event.dataTransfer?.getData("text/qq-guide-cell");
+            if (!raw) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const source = parseInt(raw, 10);
+            if (Number.isFinite(source) && source !== index) this.copyCellTo(source, index);
+        });
         this.fillCellBody(body, cell);
 
         const el = document.createElement("div");
@@ -627,11 +667,18 @@ class GuideGrid {
     }
 
     /** The header zone between X and the crop button is the drag source for
-     *  placing this cell's image on the timeline. */
+     *  placing this cell's image on the timeline; hovered, it is also the
+     *  Ctrl+V paste target. */
     createGrip(cell, index) {
         const grip = document.createElement("div");
         grip.className = "qq-multi-guide__grip";
-        grip.title = cell.name ? "Drag to the timeline to place this image; Shift+click: jump the playhead to its first placement" : "";
+        grip.title = cell.name
+            ? "Drag to the timeline or another cell; Ctrl+V: paste a clipboard image here; Shift+click: jump the playhead to its first placement"
+            : "Ctrl+V: paste a clipboard image into this cell";
+        grip.addEventListener("pointerenter", () => { this.hoverGrip = index; });
+        grip.addEventListener("pointerleave", () => {
+            if (this.hoverGrip === index) this.hoverGrip = null;
+        });
         if (!cell.name) return grip;
 
         grip.addEventListener("click", (event) => {
@@ -656,6 +703,25 @@ class GuideGrid {
         const cellEl = this.gridEl.children[index];
         if (cellEl) {
             const fresh = this.createCell(index);
+            this.gridEl.replaceChild(fresh, cellEl);
+        }
+        this.syncCropOverlays();
+        this.syncWidget();
+        this.onChange?.();
+    }
+
+    /** A cell header dropped on another cell copies the source image and its
+     *  crop there; both cells reference the same input file. The target keeps
+     *  its timeline placements, like a file drop. */
+    copyCellTo(source, target) {
+        const from = this.cells[source];
+        if (!from?.name) return;
+        const cell = this.cells[target];
+        cell.name = from.name;
+        cell.crop = { ...from.crop };
+        const cellEl = this.gridEl.children[target];
+        if (cellEl) {
+            const fresh = this.createCell(target);
             this.gridEl.replaceChild(fresh, cellEl);
         }
         this.syncCropOverlays();
@@ -1162,6 +1228,7 @@ class GuideGrid {
         this.exitCropMode(false);
         this._gridResize.disconnect();
         this.picker.close();
+        document.removeEventListener("paste", this._pasteHandler);
         this.root.remove();
     }
 }
