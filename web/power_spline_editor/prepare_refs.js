@@ -433,7 +433,7 @@ app.registerExtension({
       layer.editButton = editBtn;
 
       // 4. Magic Wand button (last)
-      const magicWandBtn = this.createIconButton('Magic Wand (SAM2)', '🪄', () => {
+      const magicWandBtn = this.createIconButton('Magic Wand (SAM)', '🪄', () => {
         this.selectRefLayer(layer);
         this.toggleSam2Mode?.();
       });

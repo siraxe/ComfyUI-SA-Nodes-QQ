@@ -16,6 +16,7 @@ from server import PromptServer
 
 # Import SAM2 masker for point-click masking
 from .nodes.sam2_masker import sam2_masker
+from .nodes.sam3_masker import predict_from_points as sam3_predict_from_points
 from .nodes.prepare_refs import convert_mask_to_contour
 
 # Constants
@@ -585,8 +586,11 @@ async def sam2_predict(request) -> web.Response:
         point_coords = [[p["x"], p["y"]] for p in points]
         point_labels = [p.get("label", 1) for p in points]  # Default to foreground
 
-        # Predict mask using SAM2
-        mask, score = sam2_masker.predict_from_points(img, point_coords, point_labels)
+        # Predict mask using SAM3 (default) or SAM2
+        if data.get("model", "sam3") == "sam3":
+            mask, score = sam3_predict_from_points(img, point_coords, point_labels)
+        else:
+            mask, score = sam2_masker.predict_from_points(img, point_coords, point_labels)
 
         # Convert mask to contour path
         path = convert_mask_to_contour(mask)

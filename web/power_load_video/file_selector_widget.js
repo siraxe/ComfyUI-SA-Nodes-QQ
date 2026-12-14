@@ -31,6 +31,59 @@ export class PowerLoadVideoFileSelectorWidget extends QQBaseWidget {
             uploadButton: { bounds: [0, 0], onClick: null, onDown: null, onUp: null },
             cropButton: { bounds: [0, 0], onClick: null, onDown: null, onUp: null },
         };
+
+        // Handlers registered once here; draw() only updates bounds.
+        const ha = this.hitAreas;
+        ha.prevButton.onClick = () => this.selectPrevFile();
+        ha.nextButton.onClick = () => this.selectNextFile();
+        ha.fileSelector.onClick = () => this.openDropdown();
+        ha.showButton.onClick = () => this.openInputDir();
+        ha.showButton.onDown = () => {
+            this.showButtonMouseDown = true;
+            this.node.setDirtyCanvas(true, false);
+        };
+        ha.showButton.onUp = () => {
+            this.showButtonMouseDown = false;
+            this.node.setDirtyCanvas(true, false);
+        };
+
+        ha.uploadButton.onClick = async () => {
+            await this.handleUpload(this.node);
+        };
+        ha.uploadButton.onDown = () => {
+            this.uploadButtonMouseDown = true;
+            this.node.setDirtyCanvas(true, false);
+        };
+        ha.uploadButton.onUp = () => {
+            this.uploadButtonMouseDown = false;
+            this.node.setDirtyCanvas(true, false);
+        };
+
+        // Crop button handlers - toggle box crop widget visibility
+        ha.cropButton.onClick = () => {
+            const node = this.node;
+            if (node.boxCropWidget) {
+                node.boxCropWidget.value.visible = !node.boxCropWidget.value.visible;
+                // Redraw current frame with/without overlay
+                const currentFrame = node.timelineWidget?.value?.currentFrame || 1;
+                if (typeof node.updateDisplayCanvas === 'function') {
+                    node.updateDisplayCanvas(currentFrame);
+                }
+                // Sync crop values to hidden widgets for backend serialization
+                if (typeof node.syncCropToWidgets === 'function') {
+                    node.syncCropToWidgets();
+                }
+                node.setDirtyCanvas(true, true);
+            }
+        };
+        ha.cropButton.onDown = () => {
+            this.cropButtonMouseDown = true;
+            this.node.setDirtyCanvas(true, false);
+        };
+        ha.cropButton.onUp = () => {
+            this.cropButtonMouseDown = false;
+            this.node.setDirtyCanvas(true, false);
+        };
     }
 
     /**
@@ -421,9 +474,6 @@ export class PowerLoadVideoFileSelectorWidget extends QQBaseWidget {
             const area = this.hitAreas[name];
             if (!area) return;
             area.bounds = bounds;
-            area.onClick = null;
-            area.onDown = null;
-            area.onUp = null;
         };
 
         // === LEFT ARROW (◀) ===
@@ -529,57 +579,6 @@ export class PowerLoadVideoFileSelectorWidget extends QQBaseWidget {
         ctx.font = `${Math.max(12, height * 0.6)}px Sans-Serif`;
         ctx.fillText("\u{1F4CF} Crop", cropButtonX + cropButtonWidth * 0.5, midY + (this.cropButtonMouseDown ? 1 : 0));
         assignBounds("cropButton", [cropButtonX, posY, cropButtonWidth, height]);
-
-        // === EVENT HANDLERS ===
-        this.hitAreas.prevButton.onClick = () => this.selectPrevFile();
-        this.hitAreas.nextButton.onClick = () => this.selectNextFile();
-        this.hitAreas.fileSelector.onClick = () => this.openDropdown();
-        this.hitAreas.showButton.onClick = () => this.openInputDir();
-        this.hitAreas.showButton.onDown = () => {
-            this.showButtonMouseDown = true;
-            node.setDirtyCanvas(true, false);
-        };
-        this.hitAreas.showButton.onUp = () => {
-            this.showButtonMouseDown = false;
-            node.setDirtyCanvas(true, false);
-        };
-
-        this.hitAreas.uploadButton.onClick = async () => {
-            await this.handleUpload(node);
-        };
-        this.hitAreas.uploadButton.onDown = () => {
-            this.uploadButtonMouseDown = true;
-            node.setDirtyCanvas(true, false);
-        };
-        this.hitAreas.uploadButton.onUp = () => {
-            this.uploadButtonMouseDown = false;
-            node.setDirtyCanvas(true, false);
-        };
-
-        // Crop button handlers - toggle box crop widget visibility
-        this.hitAreas.cropButton.onClick = () => {
-            if (node.boxCropWidget) {
-                node.boxCropWidget.value.visible = !node.boxCropWidget.value.visible;
-                // Redraw current frame with/without overlay
-                const currentFrame = node.timelineWidget?.value?.currentFrame || 1;
-                if (typeof node.updateDisplayCanvas === 'function') {
-                    node.updateDisplayCanvas(currentFrame);
-                }
-                // Sync crop values to hidden widgets for backend serialization
-                if (typeof node.syncCropToWidgets === 'function') {
-                    node.syncCropToWidgets();
-                }
-                node.setDirtyCanvas(true, true);
-            }
-        };
-        this.hitAreas.cropButton.onDown = () => {
-            this.cropButtonMouseDown = true;
-            node.setDirtyCanvas(true, false);
-        };
-        this.hitAreas.cropButton.onUp = () => {
-            this.cropButtonMouseDown = false;
-            node.setDirtyCanvas(true, false);
-        };
 
         ctx.restore();
     }

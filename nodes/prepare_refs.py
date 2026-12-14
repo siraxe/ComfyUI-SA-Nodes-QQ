@@ -575,6 +575,7 @@ class PrepareRefs:
     def INPUT_TYPES(cls):
         return {
             "required": {
+                "sam_model": (["sam3", "sam2"], {"default": "sam3", "tooltip": "Point-click detection model used by the magic wand button"}),
                 "mask_width": ("INT", {"default": 1280, "min": 8, "max": 8192, "step": 8}),
                 "mask_height": ("INT", {"default": 960, "min": 8, "max": 8192, "step": 8}),
                 "internal_state": ("STRING", {"default": "{}", "multiline": False}),  # Internal canvas state
@@ -592,8 +593,8 @@ class PrepareRefs:
             }
         }
 
-    RETURN_TYPES = ("IMAGE", "IMAGE", "MASK", "IMAGE")
-    RETURN_NAMES = ("bg_image", "ref_images", "ref_masks", "mat_masks")
+    RETURN_TYPES = ("IMAGE", "IMAGE", "IMAGE", "MASK", "IMAGE")
+    RETURN_NAMES = ("bg_image", "ref_images", "ref_mask", "ref_masks", "mat_masks")
     FUNCTION = "prepare"
     CATEGORY = "WanVideoWrapper_QQ"
     DESCRIPTION = """
@@ -605,7 +606,8 @@ class PrepareRefs:
                 export_filename: str = "", ref_layer_data: str = "[]",
                 bg_image: Optional[torch.Tensor] = None,
                 extra_refs: Optional[torch.Tensor] = None, extra_masks: Optional[torch.Tensor] = None,
-                unique_id: Optional[str] = None, prompt: Optional[Dict] = None):
+                unique_id: Optional[str] = None, prompt: Optional[Dict] = None,
+                sam_model: str = "sam3"):
         """
         Main entry point. High-level orchestration:
           - Resolve base dimensions and images
@@ -645,6 +647,7 @@ class PrepareRefs:
         if not valid_ref_layers and extra_refs is None:
             # Build empty outputs matching expected shapes
             empty_ref_images = torch.zeros((1, height, width, 4 if export_alpha else 3), dtype=torch.float32)
+            empty_ref_mask = torch.zeros((1, height, width, 3), dtype=torch.float32)
             empty_ref_masks = torch.zeros((1, height, width), dtype=torch.float32)
             empty_mat_masks = torch.zeros((1, height, width, 3), dtype=torch.float32)
             # Send original image dimensions if available, otherwise widget dimensions
@@ -658,7 +661,7 @@ class PrepareRefs:
                     ui_out["bg_image_path"] = ["bg/bg_image.png"]
                 except Exception as exc:
                     print(f"[PrepareRefs WARNING] Failed to save bg preview: {exc}")
-            return {"ui": ui_out, "result": (output_bg_image, empty_ref_images, empty_ref_masks, empty_mat_masks)}
+            return {"ui": ui_out, "result": (output_bg_image, empty_ref_images, empty_ref_mask, empty_ref_masks, empty_mat_masks)}
 
         # Extract per-layer images and masks (full-size)
         # Use the actual dimensions of internal_processing_image to ensure masks match
@@ -713,6 +716,10 @@ class PrepareRefs:
             mask_width = output_bg_image.shape[2]
             combined_original_dims_mask = torch.zeros((mask_height, mask_width), dtype=torch.float32, device=output_bg_image.device)
             print(f"[PrepareRefs INFO] Created zero mask with dimensions {mask_width}x{mask_height} to match output_bg_image")
+
+        # Single black-and-white mask of the current frame: union of all lasso layers
+        # at original bg resolution (same mask used for the bg inpainting above)
+        ref_mask_image = combined_original_dims_mask.clamp(0.0, 1.0).unsqueeze(-1).repeat(1, 1, 3).unsqueeze(0)
 
         # Apply inpainting if combined mask has active areas
         if torch.any(combined_original_dims_mask > MASK_THRESHOLD):
@@ -1003,7 +1010,7 @@ class PrepareRefs:
         except Exception as e:
             print(f"[PrepareRefs ERROR] failed to save ref masks: {e}")
 
-        return {"ui": ui_out, "result": (output_bg_image, ref_images, ref_masks, mat_masks)}
+        return {"ui": ui_out, "result": (output_bg_image, ref_images, ref_mask_image, ref_masks, mat_masks)}
 
     # -------------------------
     # Internal helper

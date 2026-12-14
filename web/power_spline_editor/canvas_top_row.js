@@ -223,7 +223,41 @@ export async function handlePrepareRefsRefresh(node) {
       if (isVideo) {
         console.log("[handlePrepareRefsRefresh] Handling video node - extracting first frame");
 
-        try {
+        // PowerLoadVideo keeps its display canvas in sync with the timeline,
+        // so capture the frame the timeline is currently on instead of frame 1
+        if (sourceNode.type === 'PowerLoadVideo') {
+          const cleanFrame = sourceNode._frameBuffer;
+          const displayCanvas = (cleanFrame && cleanFrame.width > 0) ? cleanFrame : sourceNode.displayCanvas;
+          if (displayCanvas && displayCanvas.width > 0) {
+            const frameCanvas = document.createElement('canvas');
+            frameCanvas.width = displayCanvas.width;
+            frameCanvas.height = displayCanvas.height;
+            frameCanvas.getContext('2d').drawImage(displayCanvas, 0, 0);
+            imageData = frameCanvas.toDataURL('image/png');
+
+            if (resizeParams) {
+              try {
+                const img = new Image();
+                await new Promise((resolve, reject) => {
+                  img.onload = resolve;
+                  img.onerror = reject;
+                  img.src = imageData;
+                });
+                const { applyResizeParams } = await import('./image_resize.js');
+                const result = await applyResizeParams(img, resizeParams);
+                imageData = result.canvas.toDataURL('image/png');
+              } catch (e) {
+                console.error("[handlePrepareRefsRefresh] Error applying resize:", e);
+              }
+            }
+
+            console.log("[handlePrepareRefsRefresh] Captured current timeline frame from PowerLoadVideo");
+          } else {
+            console.log("[handlePrepareRefsRefresh] PowerLoadVideo has no frame loaded yet, falling back to first frame");
+          }
+        }
+
+        if (!imageData) try {
           // Get the video path from VHS node widgets
           const videoWidget = sourceNode.widgets?.find(w => w.name === 'video' || w.name === 'videoprefix');
 

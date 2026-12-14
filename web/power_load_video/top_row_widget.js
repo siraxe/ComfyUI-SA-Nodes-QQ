@@ -31,6 +31,58 @@ export class PowerLoadVideoTopRowWidget extends QQBaseWidget {
             forceFpsInput: { bounds: [0, 0], onClick: null },
             maxFpsInput: { bounds: [0, 0], onClick: null },
         };
+
+        // Handlers are registered once here, not per-draw. The new frontend
+        // layout can interrupt/redraw mid-frame; re-registering in draw() left
+        // areas with null handlers whenever a draw pass threw or was skipped.
+        // QQBaseWidget invokes handlers as onClick(event, pos, node, part).
+        const ha = this.hitAreas;
+        ha.refreshButton.onClick = (event, pos, node) => {
+            if (node.timelineWidget) {
+                // Stop current playback, reset to [ marker position
+                node.timelineWidget.stopPlayback();
+                node.timelineWidget.value.isPlaying = false;
+                const startMarker = node.timelineWidget.startFrameMarker || 1;
+                node.timelineWidget.value.currentFrame = startMarker;
+                // Apply new FPS as playback rate
+                node.timelineWidget.applyPlaybackRate();
+            }
+            if (node.videoElement && node.timelineWidget) {
+                // Reset video to [ marker position
+                const nativeFPS = node.timelineWidget.nativeFPS || 24;
+                const startMarker = node.timelineWidget.startFrameMarker || 1;
+                node.videoElement.currentTime = (startMarker - 1) / nativeFPS;
+            }
+            // Restart playback at the new FPS
+            if (node.timelineWidget) {
+                node.timelineWidget.startPlayback(node);
+                node.timelineWidget.value.isPlaying = true;
+            }
+            node.setDirtyCanvas(true, true);
+        };
+        ha.refreshButton.onDown = (event, pos, node) => {
+            this.refreshButtonMouseDown = true;
+            node.setDirtyCanvas(true, false);
+        };
+        ha.refreshButton.onUp = (event, pos, node) => {
+            this.refreshButtonMouseDown = false;
+            node.setDirtyCanvas(true, false);
+        };
+
+        // FPS handlers
+        ha.fpsDec.onClick = (event, pos, node) => this.stepFps(node, -1);
+        ha.fpsInc.onClick = (event, pos, node) => this.stepFps(node, 1);
+        ha.fpsVal.onClick = (event, pos, node) => this.promptFps(node, event);
+        ha.fpsAny.onMove = (event, pos, node) => this.dragFps(node, event);
+
+        // Size input handler
+        ha.sizeInput.onClick = (event, pos, node) => this.promptSize(node, event);
+
+        // Force fps input handler
+        ha.forceFpsInput.onClick = (event, pos, node) => this.promptForceFps(node, event);
+
+        // Max fps input handler
+        ha.maxFpsInput.onClick = (event, pos, node) => this.promptMaxFps(node, event);
     }
 
     draw(ctx, node, w, posY, height) {
@@ -44,10 +96,6 @@ export class PowerLoadVideoTopRowWidget extends QQBaseWidget {
             const area = this.hitAreas[name];
             if (!area) return;
             area.bounds = bounds;
-            area.onClick = null;
-            area.onDown = null;
-            area.onUp = null;
-            area.onMove = null;
         };
 
         // Calculate available width (no upload button - moved to file selector row)
@@ -186,54 +234,6 @@ export class PowerLoadVideoTopRowWidget extends QQBaseWidget {
 
         assignBounds("maxFpsInput", [maxInputX, maxBgWidth]);
 
-        // Setup event handlers
-        this.hitAreas.refreshButton.onClick = async () => {
-            if (node.timelineWidget) {
-                // Stop current playback, reset to [ marker position
-                node.timelineWidget.stopPlayback();
-                node.timelineWidget.value.isPlaying = false;
-                const startMarker = node.timelineWidget.startFrameMarker || 1;
-                node.timelineWidget.value.currentFrame = startMarker;
-                // Apply new FPS as playback rate
-                node.timelineWidget.applyPlaybackRate();
-            }
-            if (node.videoElement && node.timelineWidget) {
-                // Reset video to [ marker position
-                const nativeFPS = node.timelineWidget.nativeFPS || 24;
-                const startMarker = node.timelineWidget.startFrameMarker || 1;
-                node.videoElement.currentTime = (startMarker - 1) / nativeFPS;
-            }
-            // Restart playback at the new FPS
-            if (node.timelineWidget) {
-                node.timelineWidget.startPlayback(node);
-                node.timelineWidget.value.isPlaying = true;
-            }
-            node.setDirtyCanvas(true, true);
-        };
-        this.hitAreas.refreshButton.onDown = () => {
-            this.refreshButtonMouseDown = true;
-            node.setDirtyCanvas(true, false);
-        };
-        this.hitAreas.refreshButton.onUp = () => {
-            this.refreshButtonMouseDown = false;
-            node.setDirtyCanvas(true, false);
-        };
-
-        // FPS handlers
-        this.hitAreas.fpsDec.onClick = () => this.stepFps(node, -1);
-        this.hitAreas.fpsInc.onClick = () => this.stepFps(node, 1);
-        this.hitAreas.fpsVal.onClick = () => this.promptFps(node);
-        this.hitAreas.fpsAny.onMove = (event) => this.dragFps(node, event);
-
-        // Size input handler
-        this.hitAreas.sizeInput.onClick = () => this.promptSize(node);
-
-        // Force fps input handler
-        this.hitAreas.forceFpsInput.onClick = () => this.promptForceFps(node);
-
-        // Max fps input handler
-        this.hitAreas.maxFpsInput.onClick = () => this.promptMaxFps(node);
-
         ctx.restore();
     }
 
@@ -245,7 +245,7 @@ export class PowerLoadVideoTopRowWidget extends QQBaseWidget {
         node.setDirtyCanvas(true, true);
     }
 
-    promptFps(node) {
+    promptFps(node, event) {
         if (this.haveMouseMovedValue) return;
         const canvas = app.canvas;
         canvas.prompt("FPS", this.fpsValue, (v) => {
@@ -254,14 +254,14 @@ export class PowerLoadVideoTopRowWidget extends QQBaseWidget {
             if (node.timelineWidget) {
                 node.timelineWidget.setFPS(node, this.fpsValue);
             }
-        });
+        }, event);
     }
 
     dragFps(node, event) {
-        if (event.deltaX) {
+        const delta = event.deltaX ?? event.movementX ?? 0;
+        if (delta) {
             this.haveMouseMovedValue = true;
-            const delta = Math.sign(event.deltaX);
-            this.fpsValue = Math.max(1, Math.min(60, this.fpsValue + delta));
+            this.fpsValue = Math.max(1, Math.min(60, this.fpsValue + Math.sign(delta)));
             if (node.timelineWidget) {
                 node.timelineWidget.setFPS(node, this.fpsValue);
             }
@@ -269,16 +269,16 @@ export class PowerLoadVideoTopRowWidget extends QQBaseWidget {
         }
     }
 
-    promptSize(node) {
+    promptSize(node, event) {
         if (this.haveMouseMovedValue) return;
         const canvas = app.canvas;
         canvas.prompt("Size (WxH)", this.sizeValue, (v) => {
             this.sizeValue = String(v).trim() || "?x?";
             node.setDirtyCanvas(true, true);
-        });
+        }, event);
     }
 
-    promptForceFps(node) {
+    promptForceFps(node, event) {
         if (this.haveMouseMovedValue) return;
         const canvas = app.canvas;
         canvas.prompt("Force FPS", this.forceFpsValue, (v) => {
@@ -289,10 +289,10 @@ export class PowerLoadVideoTopRowWidget extends QQBaseWidget {
                 forceFpsWidget.value = this.forceFpsValue === "0" ? 0 : parseFloat(this.forceFpsValue);
             }
             node.setDirtyCanvas(true, true);
-        });
+        }, event);
     }
 
-    promptMaxFps(node) {
+    promptMaxFps(node, event) {
         if (this.haveMouseMovedValue) return;
         const canvas = app.canvas;
         canvas.prompt("Max Frames", this.maxFpsValue, (v) => {
@@ -303,7 +303,7 @@ export class PowerLoadVideoTopRowWidget extends QQBaseWidget {
                 maxFpsWidget.value = this.maxFpsValue === "0" ? 0 : parseFloat(this.maxFpsValue);
             }
             node.setDirtyCanvas(true, true);
-        });
+        }, event);
     }
 
     // Restore from saved workflow JSON

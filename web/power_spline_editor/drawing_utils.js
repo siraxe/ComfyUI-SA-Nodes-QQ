@@ -214,7 +214,11 @@ export class QQBaseWidget {
     mouse(event, pos, node) {
         var _a, _b, _c;
         const canvas = app.canvas;
-        if (event.type == "pointerdown") {
+        // Newer frontends dispatch pointer events, older ones mouse events
+        const isDown = event.type == "pointerdown" || event.type == "mousedown";
+        const isUp = event.type == "pointerup" || event.type == "mouseup";
+        const isMove = event.type == "pointermove" || event.type == "mousemove";
+        if (isDown) {
             this.mouseDowned = [...pos];
             this.isMouseDownedAndOver = true;
             this.downedHitAreasForMove.length = 0;
@@ -244,7 +248,7 @@ export class QQBaseWidget {
             }
             return (_a = this.onMouseDown(event, pos, node)) !== null && _a !== void 0 ? _a : anyHandled;
         }
-        if (event.type == "pointerup") {
+        if (isUp) {
             if (!this.mouseDowned)
                 return true;
             this.downedHitAreasForMove.length = 0;
@@ -271,7 +275,7 @@ export class QQBaseWidget {
             }
             return (_b = this.onMouseUp(event, pos, node)) !== null && _b !== void 0 ? _b : anyHandled;
         }
-        if (event.type == "pointermove") {
+        if (isMove) {
             this.isMouseDownedAndOver = !!this.mouseDowned;
             if (this.mouseDowned &&
                 (pos[0] < 15 ||

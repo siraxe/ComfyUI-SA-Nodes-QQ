@@ -226,6 +226,14 @@ export function attachSam2Helpers(editor) {
   };
 
   /**
+   * Get the selected detection model from the node's sam_model widget
+   * @returns {string} "sam3" (default) or "sam2"
+   */
+  editor.getSamModelChoice = () => {
+    return editor.widgets?.find(w => w.name === 'sam_model')?.value || 'sam3';
+  };
+
+  /**
    * Perform SAM2 prediction via API
    */
   editor.performSam2Prediction = async () => {
@@ -243,6 +251,7 @@ export function attachSam2Helpers(editor) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           image: imageData,
+          model: editor.getSamModelChoice(),
           points: editor._sam2Points.map(p => ({
             x: p.x,
             y: p.y,
