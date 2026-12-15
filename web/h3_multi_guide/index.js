@@ -11,8 +11,10 @@
 // cell replaces that cell's image, keeping its crop and placements. Dragging
 // a cell header onto another cell copies that cell's image and crop there
 // (both cells reference the same input file); onto the timeline it places
-// the image, as before. Hovering a cell header grip and pressing Ctrl+V
-// pastes a clipboard image into that cell.
+// the image, as before; onto a Load Image 2 node it selects that image there.
+// Dragging the selected image out of a Load Image 2 field and dropping it on
+// a cell replaces that cell's image. Hovering a cell header grip and pressing
+// Ctrl+V pastes a clipboard image into that cell.
 //
 // All cells are mirrored into the hidden guide_images STRING widget as a JSON
 // list of {name, crop, frames} objects (plus an `open` flag on cells whose
@@ -21,6 +23,7 @@
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 import { H3Timeline } from "./timeline.js";
+import { IMAGE_NAME_MIME } from "../image_load_2/image_picker.js";
 
 const NODE_TYPE = "H3MultiGuide";
 const INPUT_NODE_TYPE = "H3MultiGuideInput";
@@ -29,6 +32,7 @@ const VALUES_WIDGET = "guide_images";
 const FRAMES_WIDGET = "timeline_frames";
 const BLEND_WIDGET = "timeline_blend";
 const S2_WIDGET = "timeline_s2";
+const MATCH_WIDGET = "match";
 
 const MIN_ROWS = 3;
 const DEFAULT_ROWS = 3;
@@ -623,9 +627,11 @@ class GuideGrid {
             this.pickCell = index;
             this.picker.open();
         });
-        // Drop target for a dragged cell header: copy that cell's image here.
+        // Drop target for a dragged cell header (copies that cell's image here)
+        // or a selected image dragged out of a Load Image 2 field.
         body.addEventListener("dragover", (event) => {
-            if (![...(event.dataTransfer?.types ?? [])].includes("text/qq-guide-cell")) return;
+            const types = [...(event.dataTransfer?.types ?? [])];
+            if (!types.includes("text/qq-guide-cell") && !types.includes(IMAGE_NAME_MIME)) return;
             event.preventDefault();
             event.dataTransfer.dropEffect = "copy";
             body.classList.add("is-drop-target");
@@ -634,11 +640,18 @@ class GuideGrid {
         body.addEventListener("drop", (event) => {
             body.classList.remove("is-drop-target");
             const raw = event.dataTransfer?.getData("text/qq-guide-cell");
-            if (!raw) return;
+            if (raw) {
+                event.preventDefault();
+                event.stopPropagation();
+                const source = parseInt(raw, 10);
+                if (Number.isFinite(source) && source !== index) this.copyCellTo(source, index);
+                return;
+            }
+            const name = event.dataTransfer?.getData(IMAGE_NAME_MIME);
+            if (!name) return;
             event.preventDefault();
             event.stopPropagation();
-            const source = parseInt(raw, 10);
-            if (Number.isFinite(source) && source !== index) this.copyCellTo(source, index);
+            this.setCellImage(index, name);
         });
         this.fillCellBody(body, cell);
 
@@ -673,7 +686,7 @@ class GuideGrid {
         const grip = document.createElement("div");
         grip.className = "qq-multi-guide__grip";
         grip.title = cell.name
-            ? "Drag to the timeline or another cell; Ctrl+V: paste a clipboard image here; Shift+click: jump the playhead to its first placement"
+            ? "Drag to the timeline, another cell, or a Load Image 2 node; Ctrl+V: paste a clipboard image here; Shift+click: jump the playhead to its first placement"
             : "Ctrl+V: paste a clipboard image into this cell";
         grip.addEventListener("pointerenter", () => { this.hoverGrip = index; });
         grip.addEventListener("pointerleave", () => {
@@ -687,6 +700,7 @@ class GuideGrid {
         grip.draggable = true;
         grip.addEventListener("dragstart", (event) => {
             event.dataTransfer?.setData("text/qq-guide-cell", String(index));
+            event.dataTransfer?.setData(IMAGE_NAME_MIME, cell.name);
             if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
         });
         return grip;
@@ -1276,23 +1290,19 @@ function readS2Mode(node) {
     return typeof widget?.value === "string" && widget.value ? widget.value : null;
 }
 
+function readMatch(node) {
+    const widget = node.widgets?.find((w) => w.name === MATCH_WIDGET);
+    return widget ? Boolean(widget.value) : null;
+}
+
 app.registerExtension({
     name: "SA.H3MultiGuide",
 
     async nodeCreated(node) {
         const type = node.comfyClass ?? node.type;
-        if (type === INPUT_NODE_TYPE || type === SPLIT_NODE_TYPE) {
-            // Classic dark node look, not the colored-by-slot default.
-            node.color = "#333333";
-            node.bgcolor = "#353535";
-            return;
-        }
+        if (type === INPUT_NODE_TYPE || type === SPLIT_NODE_TYPE) return;
         if (type !== NODE_TYPE) return;
         ensureStyles();
-
-        // Classic dark node look, not the colored-by-slot default.
-        node.color = "#333333";
-        node.bgcolor = "#353535";
 
         // Enforce the minimum width at creation and on every resize.
         if ((node.size?.[0] ?? 0) < MIN_NODE_WIDTH) node.size[0] = MIN_NODE_WIDTH;
@@ -1307,9 +1317,9 @@ app.registerExtension({
         if (saved) grid.restore(saved);
         else grid.syncWidget();
 
-        // The guide_images and timeline_* widgets are driven by the UI; hide
+        // The guide_images and timeline controls are driven by the UI; hide
         // their native controls on the classic canvas.
-        for (const name of [VALUES_WIDGET, FRAMES_WIDGET, BLEND_WIDGET, S2_WIDGET]) {
+        for (const name of [VALUES_WIDGET, FRAMES_WIDGET, BLEND_WIDGET, S2_WIDGET, MATCH_WIDGET]) {
             const widget = node.widgets?.find((w) => w.name === name);
             if (widget) {
                 widget.computeSize = () => [0, 0];
@@ -1345,6 +1355,11 @@ app.registerExtension({
             if (widget) widget.value = mode;
         };
         timeline.setS2Mode(readS2Mode(node) ?? "All");
+        timeline.onMatch = (match) => {
+            const widget = node.widgets?.find((w) => w.name === MATCH_WIDGET);
+            if (widget) widget.value = match;
+        };
+        timeline.setMatch(readMatch(node) ?? false);
         timeline.onDrop = (cellIndex, frame, shift, fromFrame) => grid.placeCell(cellIndex, frame, shift, fromFrame);
         timeline.onActiveCells = (cells) => grid.setActiveCells(cells);
         grid.onLocate = (frame) => {
@@ -1440,6 +1455,8 @@ app.registerExtension({
             if (blend != null) timeline.setBlend(blend);
             const s2Mode = readS2Mode(this);
             if (s2Mode != null) timeline.setS2Mode(s2Mode);
+            const match = readMatch(this);
+            if (match != null) timeline.setMatch(match);
             return result;
         };
 

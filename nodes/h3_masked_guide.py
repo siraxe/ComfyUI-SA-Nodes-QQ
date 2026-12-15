@@ -169,7 +169,7 @@ class MiniMaxH3AddMaskedGuide(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MiniMaxH3AddMaskedGuide",
-            display_name="Add Masked Guide for MiniMax H3",
+            display_name="Add Masked Guide for MiniMax H3 (QQ)",
             category="QQ/conditioning/minimax",
             description="Anchor an image, a short clip, audio, or a clip with its soundtrack at any frame of a MiniMax H3 video, with an optional mask limiting where the guide applies. The latent output hard-protects masked regions; connect it to the sampler. The incoming latent is read: a single-frame latent (Fizgig H3 Still Latent) is treated as a still, anchored at its one frame and passed on with that shape so Fizgig H3 Still Decode still gets a single frame.",
             inputs=[

@@ -109,6 +109,8 @@ def _latent_from_x0(base, x0, latent_shapes, model):
 
 
 class SamplerCustomAdvanced_LatentPick(io.ComfyNode):
+    DISPLAY_NAME = "SamplerCustomAdvanced_LatentPick"
+
     DESCRIPTION = (
         "SamplerCustomAdvanced that keeps the denoised latent of EVERY step and exports the one picked "
         "with stop_on as stop_latent.\n\n"
@@ -128,7 +130,7 @@ class SamplerCustomAdvanced_LatentPick(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="SamplerCustomAdvanced_LatentPick",
-            display_name="SamplerCustomAdvanced_LatentPick",
+            display_name="SamplerCustomAdvanced_LatentPick (QQ)",
             category="SA-Nodes-QQ/sampling",
             inputs=[
                 io.Noise.Input("noise"),

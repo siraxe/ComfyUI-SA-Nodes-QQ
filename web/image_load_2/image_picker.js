@@ -8,6 +8,9 @@
  *   - popover with search, sorting, grid/list toggle, refresh and upload
  *   - click an image to select it; uploads land in the input folder
  *   - drop an image on the field or anywhere on the node to upload it
+ *   - click-hold and drag the field to drop its image on an Add Multi Guide
+ *     slot (or another Load Image 2 node); a dragged Add Multi Guide cell
+ *     header dropped on the node selects that image here
  *
  * The hidden native combo widget stays the source of truth (workflow
  * serialization + backend execution). The thumbnail in the field is the only
@@ -18,6 +21,9 @@ import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 
 export const NODE_TYPE = "LoadImage2";
+// Drag payload carrying an input image name between the Load Image 2 field and
+// Add Multi Guide slots.
+export const IMAGE_NAME_MIME = "text/qq-image-name";
 
 const FIELD_HEIGHT = 34;
 const MARGIN = 10;
@@ -177,6 +183,34 @@ class ImagePicker {
             this.toggleCrop();
         });
 
+        // Click-hold the field and drag to drop its image on an Add Multi Guide
+        // slot (or another Load Image 2 node). The field only becomes draggable
+        // for a press outside the nav/crop buttons, so those still click.
+        this.fieldEl.addEventListener("pointerdown", (event) => {
+            if (event.button !== 0) return;
+            if (event.target instanceof Element && event.target.closest("button")) return;
+            this.fieldEl.draggable = !!this.value && !this.combo.computedDisabled;
+        });
+        this.fieldEl.addEventListener("dragstart", (event) => {
+            const { filename, subfolder } = parseWidgetValue(this.value);
+            const name = subfolder ? `${subfolder}/${filename}` : filename;
+            if (!name) {
+                event.preventDefault();
+                return;
+            }
+            event.dataTransfer?.setData(IMAGE_NAME_MIME, name);
+            if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+            this.close();
+        });
+        this.fieldEl.addEventListener("dragend", () => {
+            this.fieldEl.draggable = false;
+        });
+        this._fieldDragReset = () => {
+            this.fieldEl.draggable = false;
+        };
+        document.addEventListener("pointerup", this._fieldDragReset, true);
+        document.addEventListener("pointercancel", this._fieldDragReset, true);
+
         // Drag & drop an image straight onto the field (Nodes 2.0 parity).
         this.fieldEl.addEventListener("dragover", (event) => {
             event.preventDefault();
@@ -199,11 +233,34 @@ class ImagePicker {
         // Image node. The app's own drop routing only reaches the node when
         // the event lands on bare canvas, so catch the rest (preview area,
         // widget gaps) in the capture phase and route them through upload().
+        // A dragged Add Multi Guide cell header carries the image name instead
+        // and selects that image on this node.
         this._nodeDragOver = (event) => {
-            if (this.isDropOnNode(event)) event.preventDefault();
+            if (!this.isDropOnNode(event)) return;
+            if ([...(event.dataTransfer?.types ?? [])].includes(IMAGE_NAME_MIME)) {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+                this.fieldEl.classList.add("is-drop-target");
+                return;
+            }
+            event.preventDefault();
+        };
+        this._nodeDragLeave = (event) => {
+            if (!this.isDropOnNode(event)) {
+                this.fieldEl.classList.remove("is-drop-target");
+            }
         };
         this._nodeDrop = (event) => {
             if (!this.isDropOnNode(event)) return;
+            this.fieldEl.classList.remove("is-drop-target");
+            const name = event.dataTransfer?.getData(IMAGE_NAME_MIME);
+            if (name) {
+                event.preventDefault();
+                event.stopPropagation();
+                app.dragOverNode = null;
+                this.dropImageName(name);
+                return;
+            }
             const file = event.dataTransfer?.files?.[0];
             if (!file) return;
             event.preventDefault();
@@ -211,10 +268,10 @@ class ImagePicker {
             // The app's own drop handler never sees this event, so reset the
             // drag-over highlight it would have cleared.
             app.dragOverNode = null;
-            this.fieldEl.classList.remove("is-drop-target");
             void this.upload(file);
         };
         document.addEventListener("dragover", this._nodeDragOver, true);
+        document.addEventListener("dragleave", this._nodeDragLeave, true);
         document.addEventListener("drop", this._nodeDrop, true);
 
         this.refresh();
@@ -248,7 +305,7 @@ class ImagePicker {
 
         this.nameEl.textContent = raw ? displayName(raw) : "Select an image";
         this.nameEl.classList.toggle("qq-image-picker__name--empty", !raw);
-        this.fieldEl.title = raw || "Choose an image";
+        this.fieldEl.title = raw ? `${raw}\nDrag onto an Add Multi Guide slot` : "Choose an image";
         // The widget is disabled while the image input is driven by a link.
         this.fieldEl.classList.toggle("is-disabled", disabled);
 
@@ -298,6 +355,16 @@ class ImagePicker {
         this.node.setDirtyCanvas?.(true, true);
         app.graph?.setDirtyCanvas?.(true, true);
         this.refresh();
+    }
+
+    /** A dragged guide slot dropped on the node selects that image here. */
+    dropImageName(name) {
+        if (!name || this.combo.computedDisabled || name === this.value) return;
+        const values = this.combo.options?.values;
+        if (Array.isArray(values) && !values.includes(name)) {
+            values.push(name);
+        }
+        this.setValue(name);
     }
 
     /**
@@ -492,7 +559,10 @@ class ImagePicker {
         this.close();
         this.closeCropOverlay(false);
         document.removeEventListener("dragover", this._nodeDragOver, true);
+        document.removeEventListener("dragleave", this._nodeDragLeave, true);
         document.removeEventListener("drop", this._nodeDrop, true);
+        document.removeEventListener("pointerup", this._fieldDragReset, true);
+        document.removeEventListener("pointercancel", this._fieldDragReset, true);
         this.root.remove();
     }
 

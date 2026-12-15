@@ -1,20 +1,27 @@
 import { app } from "../../scripts/app.js";
 
-// Classic dark node look for the QQ loop-pipeline nodes that ship without
-// their own UI extension; same palette as the h3_multi_guide nodes.
-const GRAY_NODE_TYPES = new Set([
-    "H3SplitS2GuideV2",
-    "SamplerH3Looped",
-    "H3ListDecode",
-]);
+// Classic dark node look for every node registered by this pack.
+const PACK_MODULE = "custom_nodes.ComfyUI-SA-Nodes-QQ";
+const packNodeTypes = new Set();
 
 app.registerExtension({
     name: "SA.QQNodeColors",
 
+    beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData.python_module === PACK_MODULE) {
+            packNodeTypes.add(nodeData.name);
+        }
+    },
+
     nodeCreated(node) {
-        if (GRAY_NODE_TYPES.has(node.comfyClass ?? node.type)) {
+        if (!packNodeTypes.has(node.comfyClass ?? node.type)) return;
+        // Re-apply on a microtask so extensions loaded after this one (for
+        // example, those recoloring by node name prefix) cannot override it.
+        const paint = () => {
             node.color = "#333333";
             node.bgcolor = "#353535";
-        }
+        };
+        paint();
+        queueMicrotask(paint);
     },
 });

@@ -38,7 +38,7 @@ class TextLlmLoraLoad:
     RETURN_TYPES = ("CLIP",)
     RETURN_NAMES = ("clip",)
     FUNCTION = "load_lora"
-    DISPLAY_NAME = "Text LLM Lora Load (QQ)"
+    DISPLAY_NAME = "Text LLM Lora Load"
     CATEGORY = "model/loaders"
     DESCRIPTION = "Apply a LoRA to a CLIP text encoder. Chain multiple nodes to apply a stack of LoRAs."
 

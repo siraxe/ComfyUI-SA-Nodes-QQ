@@ -42,6 +42,7 @@ class WanInfoDialog extends WanDialog {
                 color: #ddd;
                 box-shadow: 0 2px 6px rgba(0,0,0,0.8);
                 max-width: 800px;
+                margin: auto; /* frontend Tailwind reset zeroes dialog margins */
                 box-sizing: border-box;
                 font-family: Arial, sans-serif;
                 font-size: 12px;

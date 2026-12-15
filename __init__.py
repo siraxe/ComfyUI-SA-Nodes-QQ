@@ -65,8 +65,11 @@ def to_display_name(name):
     # Split CamelCase/PascalCase into words
     s1 = re.sub('(.)([A-Z][a-z]+)', r'\1 \2', name)
     s2 = re.sub('([a-z0-9])([A-Z])', r'\1 \2', s1)
-    # Add " (QQ)" suffix
-    return f"{s2} (QQ)"
+    return s2
+
+
+def with_qq_suffix(name):
+    return name if name.endswith(" (QQ)") else f"{name} (QQ)"
 
 # Dynamically populate NODE_CONFIG from imported classes
 current_module = sys.modules[__name__]
@@ -92,7 +95,7 @@ for name, obj in inspect.getmembers(current_module):
                 node_key = getattr(obj, 'NODE_KEY', class_name)
                 # Use explicit Node.DISPLAY_NAME if available, otherwise generate one
                 display_name = getattr(obj, 'DISPLAY_NAME', None) or to_display_name(class_name)
-                NODE_CONFIG[node_key] = {"class": obj, "name": display_name}
+                NODE_CONFIG[node_key] = {"class": obj, "name": with_qq_suffix(display_name)}
                 
 def generate_node_mappings(node_config):
     node_class_mappings = {}

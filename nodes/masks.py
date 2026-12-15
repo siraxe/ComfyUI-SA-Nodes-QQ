@@ -63,7 +63,7 @@ class LatentNoiseMaskWithCurve:
     invert_curve ON (inverted): strength = value + (1 - value) * (1 - curve)
     """
 
-    DISPLAY_NAME = "Latent Noise Mask with Curve (QQ)"
+    DISPLAY_NAME = "Latent Noise Mask with Curve"
 
     @classmethod
     def INPUT_TYPES(s):

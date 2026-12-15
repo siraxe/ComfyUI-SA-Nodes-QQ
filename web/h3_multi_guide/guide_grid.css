@@ -271,12 +271,25 @@
     transition: background-color 0.1s ease, border-color 0.1s ease;
 }
 
+.qq-multi-timeline__hv {
+    width: 26px;
+    padding: 0;
+}
+
 .qq-multi-timeline__orient:hover {
     background: var(--comfy-menu-secondary-bg, #2f2f2f);
     border-color: var(--descrip-text, #999);
 }
 
 .qq-multi-timeline__orient[data-orientation="vertical"] {
+    border-color: var(--p-primary-color, #4f8edc);
+}
+
+.qq-multi-timeline__match {
+    width: 50px;
+}
+
+.qq-multi-timeline__match[data-match="true"] {
     border-color: var(--p-primary-color, #4f8edc);
 }
 

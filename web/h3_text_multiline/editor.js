@@ -89,7 +89,8 @@ function installSelfHeal() {
         for (const node of app.graph?._nodes || []) {
             if (String(node?.comfyClass || node?.type) !== NODE_CLASS) continue;
             hasH3Node = true;
-            if (!node.__h3qqEditor || !document.contains(node.__h3qqEditor)) continue;
+            const editor = node.__h3qqEditor;
+            if (!editor || document.contains(editor)) continue;
             const text = getWidgetValueLocal(node);
             const snapshot = String(node.properties?.__h3qqLastSyncedText ?? "");
             // The DOM is gone while the value lives on: restore it (only when

@@ -92,7 +92,7 @@ class LoadImage2(LoadImage):
     # Registered under this key by the pack's __init__.py (the class name is the
     # default, so NODE_KEY is only here to make the key explicit).
     NODE_KEY = "LoadImage2"
-    DISPLAY_NAME = "Load Image 2 (QQ)"
+    DISPLAY_NAME = "Load Image 2"
 
     RETURN_TYPES = ("IMAGE", "MASK", "STRING")
     RETURN_NAMES = ("IMAGE", "MASK", "name")

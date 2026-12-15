@@ -1,7 +1,7 @@
 """SamplerCustomAdvanced wired for the MiniMax H3 multi-guide chunk pipeline.
 
 SamplerH3Looped replaces the BasicGuider + Separate AV Latent H3 pair: it takes
-the model and the Split S2 Guide H3 v2 s2g_out directly, slices the full s2 AV
+the model and the Split S2 Guide H3 s2g_out directly, slices the full s2 AV
 latent to each chunk's video/audio ranges inside the node, and samples every
 chunk in one loop. Each part after the first pins its head to the previous
 part's already sampled overlap frames: the tail tokens are cut on the model's
@@ -60,7 +60,7 @@ def _slice_av_latent(av, spec):
 class SamplerH3Looped(io.ComfyNode):
     """Loops the s2 chunks through one node: guide-pinned continuation sampling."""
 
-    DISPLAY_NAME = "Sampler H3 Looped (QQ)"
+    DISPLAY_NAME = "Sampler H3 Looped"
 
     @classmethod
     def define_schema(cls):
@@ -68,11 +68,11 @@ class SamplerH3Looped(io.ComfyNode):
             node_id="SamplerH3Looped",
             display_name="Sampler H3 Looped (QQ)",
             category="QQ/sampling/minimax",
-            description="SamplerCustomAdvanced for the multi-guide chunk pipeline: the guider is built internally from s2g_in's chunk conditioning (BasicGuider replaced), the full s2 AV latent is sliced to each chunk's video/audio ranges inside the node (Separate AV Latent H3 replaced), and every chunk from Split S2 Guide H3 v2 is sampled in one loop. Each part after the first injects the previous part's already sampled overlap frames as a guide clip at frame 0, so parts continue where the previous one stopped. loop_out hands the per-part latents and overlap list to List Decode H3.",
+            description="SamplerCustomAdvanced for the multi-guide chunk pipeline: the guider is built internally from s2g_in's chunk conditioning (BasicGuider replaced), the full s2 AV latent is sliced to each chunk's video/audio ranges inside the node (Separate AV Latent H3 replaced), and every chunk from Split S2 Guide H3 is sampled in one loop. Each part after the first injects the previous part's already sampled overlap frames as a guide clip at frame 0, so parts continue where the previous one stopped. loop_out hands the per-part latents and overlap list to List Decode H3.",
             inputs=[
                 io.Model.Input("model"),
                 io.Dict.Input("s2g_in",
-                              tooltip="s2g_out from Split S2 Guide H3 v2: its chunks, positive_s2_p and overlap lists drive the loop."),
+                              tooltip="s2g_out from Split S2 Guide H3: its chunks, positive_s2_p and overlap lists drive the loop."),
                 io.Latent.Input("latent",
                                 tooltip="The full s2 MiniMax H3 AV latent; sliced to each chunk internally."),
                 io.Noise.Input("noise"),
@@ -140,7 +140,7 @@ class SamplerH3Looped(io.ComfyNode):
 class H3ListDecode(io.ComfyNode):
     """Decodes the looped parts and merges them into one image batch."""
 
-    DISPLAY_NAME = "List Decode H3 (QQ)"
+    DISPLAY_NAME = "List Decode H3"
 
     @classmethod
     def define_schema(cls):

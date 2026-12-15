@@ -17,15 +17,12 @@ the stage-1 latent, and positive_s2 against the optional latent_s2 (hires
 second stage). Without latent_s2, positive_s2 passes the incoming positive
 through unchanged, skipping the second encode.
 
-H3SplitS2GuideV2 does the same split but returns every chunk's conditioning,
-spec, and overlap at once in one s2g_out dict, for loop-driven pipelines.
-
 H3SplitS2Guide post-processes the positive_s2 output: it splits the timeline
 into overlapping chunks (chunk length = frames / split_to rounded up to the
-model's 5 + 17k frame grid, 124 / 2 -> 73) and emits one chunk's conditioning
-with the already encoded keyframes re-indexed to chunk-local frames, without
-re-encoding anything, plus a s2g_out spec of the chunk's frame ranges on both
-latent streams. H3SeparateAVLatent applies that spec to the s2 AV latent,
+model's 5 + 17k frame grid, 124 / 2 -> 73) and returns every chunk's
+conditioning with the already encoded keyframes re-indexed to chunk-local
+frames, without re-encoding anything, plus their s2g_out specs of frame ranges
+on both latent streams. H3SeparateAVLatent applies that spec to the s2 AV latent,
 cutting the video stream by token range and the audio stream by its shared
 time axis, again without decoding. H3BlendAVLatents merges two overlapping
 chunk latents back into one latent, crossfading the overlap in latent space
@@ -46,7 +43,7 @@ from comfy.ldm.minimax.model import FRAME_PER_TOKEN, FRAME_RESCALE
 from .h3_masked_guide import _read_av_latent, _resize
 from .image_load_2 import LoadImage2
 
-__all__ = ["H3MultiGuide", "H3MultiGuideInput", "H3SplitS2Guide", "H3SplitS2GuideV2",
+__all__ = ["H3MultiGuide", "H3MultiGuideInput", "H3SplitS2Guide",
            "H3SeparateAVLatent", "H3BlendAVLatents"]
 
 
@@ -104,7 +101,7 @@ def _with_keyframes(positive, guides, vae, samples, crop="center"):
 class H3MultiGuide(io.ComfyNode):
     """Anchor several single-frame image guides, evenly spread over the video."""
 
-    DISPLAY_NAME = "Add Multi Guide for MiniMax H3 (QQ)"
+    DISPLAY_NAME = "Add Multi Guide for MiniMax H3"
 
     @classmethod
     def define_schema(cls):
@@ -115,15 +112,21 @@ class H3MultiGuide(io.ComfyNode):
             description="Anchor multiple images from the input folder as guides on the MiniMax H3 video. The slot grid on the node selects the images and sets a crop area per slot; each image is anchored at its own frame.",
             inputs=[
                 io.Dict.Input("mg_in",
-                              tooltip="Dictionary from H3 Multi Guide Input: positive, latent, vae, and optionally latent_s2/positive_s2/use_s2."),
+                              tooltip="Dictionary from H3 Multi Guide Input: positive, latent, vae, and optionally latent_s2/positive_s2/use_s2. positive/positive_s2 are ignored when conditioning/conditioning_s2 are connected."),
+                io.Conditioning.Input("conditioning", optional=True,
+                                      tooltip="Base conditioning to anchor the guides on, like the positive input of Add Guide for MiniMax H3. Leave unconnected to use positive from mg_in."),
+                io.Conditioning.Input("conditioning_s2", optional=True,
+                                      tooltip="Base stage-2 conditioning to anchor the s2 guides on. Leave unconnected to use positive_s2 from mg_in."),
                 io.String.Input("guide_images", default="",
                                 tooltip="Grid slots as a JSON list of {name, crop} objects. Driven and hidden by the node's slot grid UI."),
                 io.Int.Input("timeline_frames", default=124, min=22, max=991, step=17,
-                             tooltip="Timeline length from the node's timeline header, on the MiniMax H3 22 + 17k frame grid. Timeline UI state; consumed once frame placement moves to the timeline."),
+                             tooltip="Timeline length from the node's timeline header, on the MiniMax H3 22 + 17k frame grid. Used by match to scale guide placements to the actual video length."),
                 io.Int.Input("timeline_blend", default=1, min=1, step=1,
                              tooltip="Preview blend width from the node's timeline header: frames faded on each side of an anchor. Timeline UI state; not consumed at execution."),
                 io.Combo.Input("timeline_s2", options=["All", "F", "L", "FL"], default="All",
                                tooltip="Which guides get encoded for positive_s2: all placed, only the first, only the last, or first+last. Timeline UI state."),
+                io.Boolean.Input("match", default=False,
+                                 tooltip="Stretch/squash the placed guide frames from timeline_frames to the actual video length from mg_in before encoding. Off: frame placements are used as placed."),
             ],
             outputs=[
                 io.Conditioning.Output(display_name="positive"),
@@ -135,15 +138,16 @@ class H3MultiGuide(io.ComfyNode):
 
     @classmethod
     def execute(cls, mg_in, guide_images="", timeline_frames=124, timeline_blend=1,
-                timeline_s2="All") -> io.NodeOutput:
-        positive = mg_in["positive"]
+                timeline_s2="All", match=False, conditioning=None, conditioning_s2=None) -> io.NodeOutput:
+        positive = conditioning if conditioning is not None else mg_in["positive"]
         latent = mg_in["latent"]
         vae = mg_in.get("vae")
         latent_s2 = mg_in.get("latent_s2")
+        positive_s2 = conditioning_s2 if conditioning_s2 is not None else mg_in.get("positive_s2", positive)
 
         entries = _read_cells(guide_images)
         if not entries:
-            return io.NodeOutput(positive, mg_in.get("positive_s2", positive), None)
+            return io.NodeOutput(positive, positive_s2, None)
         if vae is None:
             raise ValueError("anchoring guide frames needs the vae in mg_in")
 
@@ -152,6 +156,19 @@ class H3MultiGuide(io.ComfyNode):
 
         placed = [(entry, f) for entry in entries for f in entry["frames"]]
         if placed:
+            if match and timeline_frames > 0 and timeline_frames != frame_count:
+                # Same stretch/squash as the timeline header's buttons, applied
+                # only for encoding: the widget keeps its timeline placements.
+                ratio = frame_count / timeline_frames
+                taken = set()
+                scaled = []
+                for entry, frame in placed:
+                    frame = min(max(int(math.floor(frame * ratio + 0.5)), 1), frame_count)
+                    if frame in taken:
+                        continue
+                    taken.add(frame)
+                    scaled.append((entry, frame))
+                placed = scaled
             # timeline placement is the source of truth; pool images without a
             # placement are ignored. Anchors must ascend for the model.
             placed.sort(key=lambda pair: pair[1])
@@ -174,7 +191,6 @@ class H3MultiGuide(io.ComfyNode):
                 entry["name"], crop_active, crop_x, crop_y, crop_w, crop_h, crop_r)
             guides.append((placed_frame, image[:1]))
 
-        positive_s2 = mg_in.get("positive_s2", positive)
         image_s2 = None
         if latent_s2 is not None and mg_in.get("use_s2", True):
             # Anchor the framing on the second stage: each guide is resized to
@@ -204,19 +220,21 @@ class H3MultiGuide(io.ComfyNode):
         return io.NodeOutput(positive, positive_s2, image_s2)
 
     @classmethod
-    def fingerprint_inputs(cls, guide_images="", timeline_s2="All", **kwargs):
+    def fingerprint_inputs(cls, guide_images="", timeline_s2="All", match=False,
+                           timeline_frames=124, **kwargs):
         # Only the placed guides shape the output: grid layout, empty and pool
-        # cells, and the timeline_frames/blend UI state must not bust the
-        # cache. Same placement rules as execute.
+        # cells, and the blend UI state must not bust the cache. Same
+        # placement rules as execute.
         entries = _read_cells(guide_images)
         placed = [(entry["name"], entry["crop"], frame)
                   for entry in entries for frame in entry["frames"]]
         if placed:
             placed.sort(key=lambda item: item[2])
-            return (timeline_s2, placed)
-        # Nothing placed: the even-spread fallback reads every pool entry,
-        # in cell order.
-        return (timeline_s2, [(entry["name"], entry["crop"]) for entry in entries])
+        else:
+            # Nothing placed: the even-spread fallback reads every pool entry,
+            # in cell order.
+            placed = [(entry["name"], entry["crop"]) for entry in entries]
+        return (timeline_s2, match, timeline_frames if match else None, placed)
 
 
 def _mp_size(width, height, mp):
@@ -227,10 +245,10 @@ def _mp_size(width, height, mp):
 
 class H3MultiGuideInput(io.ComfyNode):
     """Replaces MiniMax H3 Image to Video for the multi-guide pipeline: sizes
-    both stages from the input image, builds the empty latents and the prompt
-    conditioning, and packs everything into mg_out."""
+    both stages from the width/height aspect, builds the empty latents and the
+    prompt conditioning, and packs everything into mg_out."""
 
-    DISPLAY_NAME = "H3 Multi Guide Input (QQ)"
+    DISPLAY_NAME = "H3 Multi Guide Input"
 
     @classmethod
     def define_schema(cls):
@@ -241,14 +259,19 @@ class H3MultiGuideInput(io.ComfyNode):
             inputs=[
                 io.Clip.Input("clip"),
                 io.Vae.Input("vae"),
-                io.Image.Input("image"),
+                io.Int.Input("width", default=1344, min=32, max=16384, step=32,
+                             tooltip="Base width; stage 1 rescales it to s1_mp megapixels when s1_use_rescale is on, otherwise it is used as the stage-1 latent size directly."),
+                io.Int.Input("height", default=768, min=32, max=16384, step=32,
+                             tooltip="Base height; stage 1 rescales it to s1_mp megapixels when s1_use_rescale is on, otherwise it is used as the stage-1 latent size directly."),
                 io.String.Input("prompt", default="", multiline=True, dynamic_prompts=True),
                 io.Int.Input("length", default=124, min=5, max=3600, step=17,
                              tooltip="Frame count at 24 fps, snapped up to the model's 17k+5 grid (124 = ~5s)."),
+                io.Boolean.Input("s1_use_rescale", default=True,
+                                 tooltip="Scale width/height to s1_mp megapixels (aspect kept, sides rounded to 32). False: stage 1 uses width/height directly."),
                 io.Float.Input("s1_mp", default=0.5, min=0.1, max=6.0, step=0.1,
-                               tooltip="Stage 1 resolution in megapixels; aspect kept, sides rounded to 32."),
+                               tooltip="Stage 1 resolution in megapixels; aspect kept, sides rounded to 32. Ignored when s1_use_rescale is off."),
                 io.Float.Input("s2_mp", default=1.0, min=0.1, max=6.0, step=0.1,
-                               tooltip="Stage 2 resolution in megapixels; aspect kept, sides rounded to 32."),
+                               tooltip="Stage 2 resolution in megapixels (aspect of the stage-1 latent); sides rounded to 32."),
                 io.Boolean.Input("use_s2", default=True,
                                  tooltip="False: mg_out only carries the stage-1 latent and conditioning."),
             ],
@@ -256,28 +279,35 @@ class H3MultiGuideInput(io.ComfyNode):
                 io.Dict.Output(display_name="mg_out"),
                 io.Latent.Output(display_name="latent",
                                  tooltip="The stage-1 latent, for wiring samplers or previews directly."),
+                io.Int.Output(display_name="width_s1",
+                              tooltip="Stage-1 latent width in pixels, after the s1_use_rescale sizing."),
+                io.Int.Output(display_name="height_s1",
+                              tooltip="Stage-1 latent height in pixels, after the s1_use_rescale sizing."),
             ],
         )
 
     @classmethod
-    def execute(cls, clip, vae, image, prompt, length, s1_mp, s2_mp, use_s2) -> io.NodeOutput:
-        height, width = image.shape[-3:-1]
-        s1_width, s1_height = _mp_size(width, height, s1_mp)
+    def execute(cls, clip, vae, width, height, prompt, length, s1_use_rescale, s1_mp, s2_mp, use_s2) -> io.NodeOutput:
+        if s1_use_rescale:
+            s1_width, s1_height = _mp_size(width, height, s1_mp)
+        else:
+            s1_width, s1_height = width, height
         latent, _ = _empty_av_latent(s1_width, s1_height, length)
         positive = clip.encode_from_tokens_scheduled(clip.tokenize(prompt))
 
         out = {
-            "clip": clip, "vae": vae, "image": image, "prompt": prompt,
+            "clip": clip, "vae": vae, "width": width, "height": height,
+            "s1_use_rescale": s1_use_rescale, "prompt": prompt,
             "length": length, "s1_mp": s1_mp, "s2_mp": s2_mp, "use_s2": use_s2,
             "positive": positive, "latent": latent,
         }
         if use_s2:
             # Same prompt-only conditioning object; the guide node appends
             # each stage's keyframes without mutating this one.
-            s2_width, s2_height = _mp_size(width, height, s2_mp)
+            s2_width, s2_height = _mp_size(s1_width, s1_height, s2_mp)
             out["latent_s2"] = _empty_av_latent(s2_width, s2_height, length)[0]
             out["positive_s2"] = positive
-        return io.NodeOutput(out, latent)
+        return io.NodeOutput(out, latent, s1_width, s1_height)
 
 
 def _part_frames(frame_count, parts):
@@ -352,11 +382,11 @@ def _chunk_output(positive_s2, s2_frames, chunk, starts, part):
 
 
 class H3SplitS2Guide(io.ComfyNode):
-    """Splits the multi-guide s2 conditioning into one of several overlapping
-    chunk conditionings for a multi-pass hires stage, reusing the keyframes
-    already encoded by H3MultiGuide."""
+    """Splits the multi-guide s2 conditioning into all of its overlapping
+    chunk conditionings at once, for loop- or list-driven multi-pass hires
+    stages, reusing the keyframes already encoded by H3MultiGuide."""
 
-    DISPLAY_NAME = "Split S2 Guide H3 (QQ)"
+    DISPLAY_NAME = "Split S2 Guide H3"
 
     @classmethod
     def define_schema(cls):
@@ -364,51 +394,7 @@ class H3SplitS2Guide(io.ComfyNode):
             node_id="H3SplitS2Guide",
             display_name="Split S2 Guide H3 (QQ)",
             category="QQ/conditioning/minimax",
-            description="Split the Add Multi Guide s2 timeline into split_to overlapping chunks (chunk length = frames / split_to rounded up to the model's 5 + 17k frame grid, 124 / 2 -> 73; chunk starts snap to the 17-frame latent token period) and output the selected chunk's conditioning, re-indexed so the chunk starts at 0. Guides in the chunk overlap are anchored in several chunks; the keyframe encodings are reused, nothing is re-encoded. Feed the chunk a latent sliced with the same spec: connect s2g_out to Separate AV Latent H3.",
-            inputs=[
-                io.Conditioning.Input("positive_s2",
-                                      tooltip="s2 conditioning from Add Multi Guide for MiniMax H3, keyframes still on the full-length frame grid."),
-                io.Int.Input("s2_frames", default=124, min=5, max=3600, step=17,
-                             tooltip="Frame count of the s2 latent. Read only to set the chunk length and offsets; the latent itself is not needed here."),
-                io.Int.Input("split_to", default=2, min=1, max=12, step=1,
-                             tooltip="How many overlapping chunks to split the video into."),
-                io.Int.Input("select", default=1, min=1, max=12, step=1,
-                             tooltip="Which chunk to output, 1-based: 1 is the first chunk, split_to the last."),
-            ],
-            outputs=[
-                io.Conditioning.Output(display_name="positive_s2_p",
-                                tooltip="The selected chunk: keyframes landing in its frames, re-indexed so the chunk starts at 0."),
-                io.Dict.Output(display_name="s2g_out",
-                              tooltip="Split spec for the selected chunk: pixel frame range (video_frames), matching video latent token range (video_tokens), and audio latent frame range (audio_frames). Feed it to Separate AV Latent H3."),
-                io.Int.Output(display_name="overlap",
-                              tooltip="Frames this part shares with the previous part; crossfade the last this-many frames of the combined video with the first this-many frames of the new part. 0 on the first part."),
-            ],
-        )
-
-    @classmethod
-    def execute(cls, positive_s2, s2_frames=124, split_to=2, select=1) -> io.NodeOutput:
-        split_to = max(1, int(split_to))
-        part = min(max(int(select), 1), split_to) - 1
-        chunk = min(_part_frames(s2_frames, split_to), s2_frames)
-        starts = _chunk_starts(s2_frames, chunk, split_to)
-        cond, spec, overlap = _chunk_output(positive_s2, s2_frames, chunk, starts, part)
-        return io.NodeOutput(cond, spec, overlap)
-
-
-class H3SplitS2GuideV2(io.ComfyNode):
-    """Splits the multi-guide s2 conditioning into all of its overlapping
-    chunk conditionings at once, for loop- or list-driven multi-pass hires
-    stages."""
-
-    DISPLAY_NAME = "Split S2 Guide H3 v2 (QQ)"
-
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(
-            node_id="H3SplitS2GuideV2",
-            display_name="Split S2 Guide H3 v2 (QQ)",
-            category="QQ/conditioning/minimax",
-            description="Same chunking as Split S2 Guide H3 (chunk length = frames / split_to rounded up to the model's 5 + 17k frame grid, 124 / 2 -> 73; chunk starts snap to the 17-frame latent token period) but it returns every chunk at once instead of a selected one. The s2g_out dict carries one s2g spec per chunk under chunks, the matching re-indexed chunk conditionings under positive_s2_p, and each chunk's overlap with the previous part under overlap. Feed spec i with conditioning i to Separate AV Latent H3 and the sampler; blend consecutive chunk videos using the overlap values, nothing is re-encoded.",
+            description="Split the Add Multi Guide s2 timeline into split_to overlapping chunks (chunk length = frames / split_to rounded up to the model's 5 + 17k frame grid, 124 / 2 -> 73; chunk starts snap to the 17-frame latent token period) and return every chunk at once. The s2g_out dict carries one s2g spec per chunk under chunks, the matching re-indexed chunk conditionings under positive_s2_p, and each chunk's overlap with the previous part under overlap. Feed spec i with conditioning i to Separate AV Latent H3 and the sampler; blend consecutive chunk videos using the overlap values, nothing is re-encoded.",
             inputs=[
                 io.Conditioning.Input("positive_s2",
                                       tooltip="s2 conditioning from Add Multi Guide for MiniMax H3, keyframes still on the full-length frame grid."),
@@ -419,7 +405,7 @@ class H3SplitS2GuideV2(io.ComfyNode):
             ],
             outputs=[
                 io.Dict.Output(display_name="s2g_out",
-                              tooltip="Split spec for every chunk: chunks is the list of per-chunk s2g specs (same shape as the v1 node's s2g_out), positive_s2_p the matching chunk conditionings, overlap each chunk's shared-frame count with the previous part (0 on the first)."),
+                              tooltip="Split spec for every chunk: chunks is the list of per-chunk s2g specs, positive_s2_p the matching chunk conditionings, overlap each chunk's shared-frame count with the previous part (0 on the first)."),
             ],
         )
 
@@ -443,7 +429,7 @@ class H3SeparateAVLatent(io.ComfyNode):
     """Splits a MiniMax H3 AV latent into its video and audio streams,
     sliced to a chunk when given a Split S2 Guide s2g spec."""
 
-    DISPLAY_NAME = "Separate AV Latent H3 (QQ)"
+    DISPLAY_NAME = "Separate AV Latent H3"
 
     @classmethod
     def define_schema(cls):
@@ -495,7 +481,7 @@ class H3BlendAVLatents(io.ComfyNode):
     merged video stream is returned for a single downstream decode. The AV
     latents' audio streams are ignored."""
 
-    DISPLAY_NAME = "Blend AV Latents H3 (QQ)"
+    DISPLAY_NAME = "Blend AV Latents H3"
 
     @classmethod
     def define_schema(cls):
@@ -503,7 +489,7 @@ class H3BlendAVLatents(io.ComfyNode):
             node_id="H3BlendAVLatents",
             display_name="Blend AV Latents H3 (QQ)",
             category="QQ/conditioning/minimax",
-            description="Merge two overlapping MiniMax H3 chunk latents into one latent, like LTX Linear transition with overlap but counting the overlap in pixel frames (22 -> 7 tokens, no guessing). The overlap crossfades in latent space; decode the output once with a standard VAE Decode. Feed overlap_frames from Split S2 Guide H3's overlap output.",
+            description="Merge two overlapping MiniMax H3 chunk latents into one latent, like LTX Linear transition with overlap but counting the overlap in pixel frames (22 -> 7 tokens, no guessing). The overlap crossfades in latent space; decode the output once with a standard VAE Decode. Feed overlap_frames from the overlap list in Split S2 Guide H3's s2g_out.",
             inputs=[
                 io.Latent.Input("av_a", tooltip="First chunk AV latent, the earlier part of the video; only its video stream is used."),
                 io.Latent.Input("av_b", tooltip="Second chunk AV latent, the later part; its first overlap_frames overlap chunk A's tail. Only its video stream is used."),

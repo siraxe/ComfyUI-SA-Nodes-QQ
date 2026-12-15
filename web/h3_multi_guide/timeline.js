@@ -53,10 +53,6 @@ export class H3Timeline {
         const header = document.createElement("div");
         header.className = "qq-multi-timeline__header";
 
-        const label = document.createElement("span");
-        label.className = "qq-multi-timeline__label";
-        label.textContent = "frames:";
-
         this.decBtn = document.createElement("button");
         this.decBtn.type = "button";
         this.decBtn.className = "qq-multi-guide__btn";
@@ -88,26 +84,26 @@ export class H3Timeline {
         this.orientation = "horizontal";
         this.orientBtn = document.createElement("button");
         this.orientBtn.type = "button";
-        this.orientBtn.className = "qq-multi-timeline__orient";
+        this.orientBtn.className = "qq-multi-timeline__orient qq-multi-timeline__hv";
         this.orientBtn.title = "Which side of the inserted images the video canvas follows";
         this.orientBtn.addEventListener("click", () => this.toggleOrientation());
         this._updateOrientBtn();
 
-        // Stretch/squash: +/-17 frames like the stepper, but the timeline
+        // Squash/stretch: +/-17 frames like the stepper, but the timeline
         // scales around its start, dragging the placed images with it.
-        this.stretchBtn = document.createElement("button");
-        this.stretchBtn.type = "button";
-        this.stretchBtn.className = "qq-multi-timeline__orient";
-        this.stretchBtn.textContent = "Stretch";
-        this.stretchBtn.title = `Longer by ${FRAME_STEP} frames, scaling the placed images from the start`;
-        this.stretchBtn.addEventListener("click", () => this.onStretch?.(1));
-
         this.squashBtn = document.createElement("button");
         this.squashBtn.type = "button";
         this.squashBtn.className = "qq-multi-timeline__orient";
-        this.squashBtn.textContent = "Squash";
+        this.squashBtn.textContent = "< Squash";
         this.squashBtn.title = `Shorter by ${FRAME_STEP} frames, scaling the placed images from the start`;
         this.squashBtn.addEventListener("click", () => this.onStretch?.(-1));
+
+        this.stretchBtn = document.createElement("button");
+        this.stretchBtn.type = "button";
+        this.stretchBtn.className = "qq-multi-timeline__orient";
+        this.stretchBtn.textContent = "Stretch >";
+        this.stretchBtn.title = `Longer by ${FRAME_STEP} frames, scaling the placed images from the start`;
+        this.stretchBtn.addEventListener("click", () => this.onStretch?.(1));
 
         // Preview blend width: frames blended on each side of an anchor;
         // first step sits at 80% opacity, each further step halves it.
@@ -137,7 +133,19 @@ export class H3Timeline {
         });
         this._updateS2Btn();
 
-        header.append(label, this.decBtn, this.input, this.incBtn, this.orientBtn, this.stretchBtn, this.squashBtn, this.blendInput, this.s2Label, this.s2Btn);
+        // Match: stretch/squash placed guides to the actual video length when encoding.
+        this.match = false;
+        this.matchLabel = document.createElement("span");
+        this.matchLabel.className = "qq-multi-timeline__label";
+        this.matchLabel.textContent = "match:";
+        this.matchBtn = document.createElement("button");
+        this.matchBtn.type = "button";
+        this.matchBtn.className = "qq-multi-timeline__orient qq-multi-timeline__match";
+        this.matchBtn.title = "Stretch/squash placed guides from the timeline length to the actual video length from the input latent when encoding";
+        this.matchBtn.addEventListener("click", () => this.setMatch(!this.match));
+        this._updateMatchBtn();
+
+        header.append(this.decBtn, this.input, this.incBtn, this.orientBtn, this.squashBtn, this.stretchBtn, this.blendInput, this.s2Label, this.s2Btn, this.matchLabel, this.matchBtn);
 
         this.preview = document.createElement("canvas");
         this.preview.className = "qq-multi-timeline__preview";
@@ -263,6 +271,20 @@ export class H3Timeline {
         this.s2Btn.dataset.orientation = "horizontal";
     }
 
+    setMatch(match, sync = true) {
+        match = !!match;
+        if (match !== this.match) {
+            this.match = match;
+            if (sync) this.onMatch?.(match);
+        }
+        this._updateMatchBtn();
+    }
+
+    _updateMatchBtn() {
+        this.matchBtn.textContent = this.match ? "True" : "False";
+        this.matchBtn.dataset.match = String(this.match);
+    }
+
     toggleOrientation() {
         this.orientation = this.orientation === "horizontal" ? "vertical" : "horizontal";
         this._updateOrientBtn();
@@ -270,8 +292,7 @@ export class H3Timeline {
     }
 
     _updateOrientBtn() {
-        const label = this.orientation === "horizontal" ? "Horizontal" : "Vertical";
-        this.orientBtn.textContent = label;
+        this.orientBtn.textContent = this.orientation === "horizontal" ? "H" : "V";
         this.orientBtn.dataset.orientation = this.orientation;
     }
 
