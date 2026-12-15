@@ -15,6 +15,8 @@ const MAX_FRAMES = 991;
 const DEFAULT_FRAMES = 124;
 // Which guides get encoded for positive_s2: all, first, last, first+last.
 const S2_MODES = ["All", "F", "L", "FL"];
+// How guides whose aspect differs from the video frame are fitted.
+const FIT_MODES = ["Crop", "Expand"];
 const PLAYBACK_FPS = 24;
 const THUMB_SIZE = 20;
 
@@ -125,13 +127,26 @@ export class H3Timeline {
         this.s2Label.textContent = "s2:";
         this.s2Btn = document.createElement("button");
         this.s2Btn.type = "button";
-        this.s2Btn.className = "qq-multi-timeline__orient";
+        this.s2Btn.className = "qq-multi-timeline__orient qq-multi-timeline__s2";
         this.s2Btn.title = "Which guides are encoded for positive_s2: all, only the first, only the last, or first+last";
         this.s2Btn.addEventListener("click", () => {
             const next = S2_MODES[(S2_MODES.indexOf(this.s2Mode) + 1) % S2_MODES.length];
             this.setS2Mode(next);
         });
         this._updateS2Btn();
+
+        // Fit: crop fills the video frame, expand fits inside it and repeats
+        // the outer pixels to fill the empty sides.
+        this.fitMode = "Crop";
+        this.fitBtn = document.createElement("button");
+        this.fitBtn.type = "button";
+        this.fitBtn.className = "qq-multi-timeline__orient qq-multi-timeline__fit";
+        this.fitBtn.title = "How guides with a different aspect ratio than the video are fitted: Crop center-crops to fill the frame; Expand scales the guide proportionally into the frame and repeats its outer pixel row/column to fill the empty sides";
+        this.fitBtn.addEventListener("click", () => {
+            const next = FIT_MODES[(FIT_MODES.indexOf(this.fitMode) + 1) % FIT_MODES.length];
+            this.setFitMode(next);
+        });
+        this._updateFitBtn();
 
         // Match: stretch/squash placed guides to the actual video length when encoding.
         this.match = false;
@@ -145,7 +160,7 @@ export class H3Timeline {
         this.matchBtn.addEventListener("click", () => this.setMatch(!this.match));
         this._updateMatchBtn();
 
-        header.append(this.decBtn, this.input, this.incBtn, this.orientBtn, this.squashBtn, this.stretchBtn, this.blendInput, this.s2Label, this.s2Btn, this.matchLabel, this.matchBtn);
+        header.append(this.decBtn, this.input, this.incBtn, this.orientBtn, this.squashBtn, this.stretchBtn, this.blendInput, this.s2Label, this.s2Btn, this.fitBtn, this.matchLabel, this.matchBtn);
 
         this.preview = document.createElement("canvas");
         this.preview.className = "qq-multi-timeline__preview";
@@ -269,6 +284,20 @@ export class H3Timeline {
     _updateS2Btn() {
         this.s2Btn.textContent = this.s2Mode;
         this.s2Btn.dataset.orientation = "horizontal";
+    }
+
+    setFitMode(mode, sync = true) {
+        if (!FIT_MODES.includes(mode)) mode = "Crop";
+        if (mode !== this.fitMode) {
+            this.fitMode = mode;
+            if (sync) this.onFit?.(mode);
+        }
+        this._updateFitBtn();
+    }
+
+    _updateFitBtn() {
+        this.fitBtn.textContent = this.fitMode;
+        this.fitBtn.dataset.fit = this.fitMode;
     }
 
     setMatch(match, sync = true) {

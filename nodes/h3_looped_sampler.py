@@ -7,9 +7,11 @@ chunk in one loop. Each part after the first pins its head to the previous
 part's already sampled overlap frames: the tail tokens are cut on the model's
 token grid (chunk starts snap to 17-frame token boundaries, so the cuts are
 exact) and injected as a guide clip at frame 0 of the chunk's conditioning.
-The injection reuses the sampled latent directly — the MiniMax H3 video latent
-format is unscaled, so sampled tokens are exactly what keyframe cond latents
-expect; no decode or re-encode.
+The injected clip always wins over chunk guides that collide with it: guides
+inside the overlap and within one 17-frame grid step past it are dropped from
+that part's conditioning. The injection reuses the sampled latent directly —
+the MiniMax H3 video latent format is unscaled, so sampled tokens are exactly
+what keyframe cond latents expect; no decode or re-encode.
 
 The loop_out dict carries every part's sampled AV latent plus the overlap list;
 H3ListDecode decodes the parts and merges them in pixel space (each part's
@@ -68,7 +70,7 @@ class SamplerH3Looped(io.ComfyNode):
             node_id="SamplerH3Looped",
             display_name="Sampler H3 Looped (QQ)",
             category="QQ/sampling/minimax",
-            description="SamplerCustomAdvanced for the multi-guide chunk pipeline: the guider is built internally from s2g_in's chunk conditioning (BasicGuider replaced), the full s2 AV latent is sliced to each chunk's video/audio ranges inside the node (Separate AV Latent H3 replaced), and every chunk from Split S2 Guide H3 is sampled in one loop. Each part after the first injects the previous part's already sampled overlap frames as a guide clip at frame 0, so parts continue where the previous one stopped. loop_out hands the per-part latents and overlap list to List Decode H3.",
+            description="SamplerCustomAdvanced for the multi-guide chunk pipeline: the guider is built internally from s2g_in's chunk conditioning (BasicGuider replaced), the full s2 AV latent is sliced to each chunk's video/audio ranges inside the node (Separate AV Latent H3 replaced), and every chunk from Split S2 Guide H3 is sampled in one loop. Each part after the first injects the previous part's already sampled overlap frames as a guide clip at frame 0, so parts continue where the previous one stopped; chunk guides colliding with the injected clip (inside it or within one 17-frame grid step past it) are dropped so the clip wins. loop_out hands the per-part latents and overlap list to List Decode H3.",
             inputs=[
                 io.Model.Input("model"),
                 io.Dict.Input("s2g_in",
@@ -83,7 +85,7 @@ class SamplerH3Looped(io.ComfyNode):
                 io.Latent.Output(display_name="output",
                                  tooltip="The first part's chunk latent, for decoding or debugging the loop's first pass in isolation."),
                 io.Dict.Output(display_name="loop_out",
-                               tooltip="latents: every part's sampled AV latent. overlaps: frames each part shares with the previous one. Feed it to List Decode H3."),
+                               tooltip="latents: every part's sampled AV latent. overlaps: frames each part shares with the previous one. overlap_clips: debug log of each injected head clip (part, frames, tokens, latent). Feed it to List Decode H3."),
             ],
         )
 
@@ -99,6 +101,8 @@ class SamplerH3Looped(io.ComfyNode):
         parts = []
         first_out = None
         prev_video = None
+        clip_logs = []
+        keyframe_logs = []
         for part, spec in enumerate(specs):
             positive = conds[part]
             guider = Guider_Basic(model)
@@ -106,11 +110,23 @@ class SamplerH3Looped(io.ComfyNode):
                 # pin the chunk's head to the previous part's sampled overlap
                 # tail, injected as a guide clip anchored at frame 0; the
                 # overlap boundary is a token boundary, so the cut is exact
-                ov_tokens = _frames_to_tokens(overlaps[part])
+                overlap_frames = overlaps[part]
+                ov_tokens = _frames_to_tokens(overlap_frames)
                 keyframes = list(positive[0][1].get("minimax_keyframes", []))
-                keyframes.append({"resolved_frame_index": 0,
-                                  "latent": prev_video[:, :, prev_video.shape[2] - ov_tokens:].clone()})
+                # the clip wins: drop chunk guides inside it or within one
+                # 17-frame grid step past its end, where the model would
+                # otherwise blend into them across the unpinned gap
+                collision_frames = overlap_frames + 17
+                keyframes = [kf for kf in keyframes if kf["resolved_frame_index"] >= collision_frames]
+                clip_start = prev_video.shape[2] - ov_tokens
+                clip_latent = prev_video[:, :, clip_start:].clone()
+                keyframes.append({"resolved_frame_index": 0, "latent": clip_latent})
+                clip_logs.append({"part": part, "frames": overlap_frames, "tokens": ov_tokens,
+                                  "latent": clip_latent})
                 positive = node_helpers.conditioning_set_values(positive, {"minimax_keyframes": keyframes})
+            keyframe_logs.append([{"frame": kf["resolved_frame_index"],
+                                   "tokens": kf["latent"].shape[2] if kf.get("latent") is not None else 0}
+                                  for kf in positive[0][1].get("minimax_keyframes", [])])
             guider.set_conds(positive)
 
             chunk_latent = _slice_av_latent(latent, spec)
@@ -132,6 +148,7 @@ class SamplerH3Looped(io.ComfyNode):
             prev_video = sampled.tensors[0] if sampled.is_nested else sampled
 
         loop_out = {"latents": parts, "overlaps": list(overlaps),
+                    "overlap_clips": clip_logs, "keyframes": keyframe_logs,
                     "chunk": specs[0]["chunk"], "s2_frames": specs[0]["s2_frames"],
                     "split_to": len(specs)}
         return io.NodeOutput(first_out, loop_out)

@@ -34,7 +34,9 @@ import math
 import bisect
 
 import torch
+import torch.nn.functional as F
 
+import comfy.utils
 import node_helpers
 from comfy_api.latest import io
 from comfy_extras.nodes_minimax_h3 import _empty_av_latent
@@ -81,7 +83,25 @@ def _read_cells(guide_images):
     return entries
 
 
-def _with_keyframes(positive, guides, vae, samples, crop="center"):
+def _resize_guide(image, width, height, fit_mode):
+    """Fit a guide into the frame: Crop center-crops to fill it; Expand scales
+    the guide proportionally into the frame, centered, and repeats its outer
+    pixel row/column to fill the empty sides."""
+    if fit_mode != "Expand":
+        return _resize(image, width, height, "center")
+    samples = image[..., :3].movedim(-1, 1)
+    _, _, src_h, src_w = samples.shape
+    scale = min(width / src_w, height / src_h)
+    fit_w = max(1, min(width, round(src_w * scale)))
+    fit_h = max(1, min(height, round(src_h * scale)))
+    samples = comfy.utils.common_upscale(samples, fit_w, fit_h, "lanczos", "disabled")
+    left = (width - fit_w) // 2
+    top = (height - fit_h) // 2
+    samples = F.pad(samples, (left, width - fit_w - left, top, height - fit_h - top), mode="replicate")
+    return samples.movedim(1, -1)
+
+
+def _with_keyframes(positive, guides, vae, samples, crop="center", fit_mode=None):
     """Append the guide keyframes, resolved against one stage's latent."""
     video, _, frame_count, still = _read_av_latent(samples)
     height = video.shape[3] * 16
@@ -90,7 +110,10 @@ def _with_keyframes(positive, guides, vae, samples, crop="center"):
     for placed_frame, image in guides:
         frame = 0 if still else min(max(placed_frame - 1, 0), frame_count - 1)
         if image.shape[-3:-1] != (height, width):
-            image = _resize(image, width, height, crop)
+            if fit_mode is not None:
+                image = _resize_guide(image, width, height, fit_mode)
+            else:
+                image = _resize(image, width, height, crop)
         keyframes.append({
             "resolved_frame_index": frame,
             "latent": vae.encode(image),
@@ -125,6 +148,8 @@ class H3MultiGuide(io.ComfyNode):
                              tooltip="Preview blend width from the node's timeline header: frames faded on each side of an anchor. Timeline UI state; not consumed at execution."),
                 io.Combo.Input("timeline_s2", options=["All", "F", "L", "FL"], default="All",
                                tooltip="Which guides get encoded for positive_s2: all placed, only the first, only the last, or first+last. Timeline UI state."),
+                io.Combo.Input("fit_mode", options=["Crop", "Expand"], default="Crop",
+                               tooltip="How guides whose aspect ratio differs from the video frame are fitted: Crop center-crops to fill the frame; Expand scales the guide proportionally into the frame, centered, and repeats its outer pixel row/column to fill the empty sides."),
                 io.Boolean.Input("match", default=False,
                                  tooltip="Stretch/squash the placed guide frames from timeline_frames to the actual video length from mg_in before encoding. Off: frame placements are used as placed."),
             ],
@@ -138,7 +163,8 @@ class H3MultiGuide(io.ComfyNode):
 
     @classmethod
     def execute(cls, mg_in, guide_images="", timeline_frames=124, timeline_blend=1,
-                timeline_s2="All", match=False, conditioning=None, conditioning_s2=None) -> io.NodeOutput:
+                timeline_s2="All", match=False, conditioning=None, conditioning_s2=None,
+                fit_mode="Crop") -> io.NodeOutput:
         positive = conditioning if conditioning is not None else mg_in["positive"]
         latent = mg_in["latent"]
         vae = mg_in.get("vae")
@@ -199,7 +225,7 @@ class H3MultiGuide(io.ComfyNode):
             video, _, s2_frames, _ = _read_av_latent(latent_s2["samples"])
             s2_width = video.shape[4] * 16
             s2_height = video.shape[3] * 16
-            canonical = [(pf, _resize(image, s2_width, s2_height, "center"))
+            canonical = [(pf, _resize_guide(image, s2_width, s2_height, fit_mode))
                          for pf, image in guides]
             image_s2 = canonical[0][1]
             if timeline_s2 == "F":
@@ -216,12 +242,12 @@ class H3MultiGuide(io.ComfyNode):
             positive = _with_keyframes(positive, canonical, vae,
                                        latent["samples"], crop="disabled")
         else:
-            positive = _with_keyframes(positive, guides, vae, latent["samples"])
+            positive = _with_keyframes(positive, guides, vae, latent["samples"], fit_mode=fit_mode)
         return io.NodeOutput(positive, positive_s2, image_s2)
 
     @classmethod
     def fingerprint_inputs(cls, guide_images="", timeline_s2="All", match=False,
-                           timeline_frames=124, **kwargs):
+                           timeline_frames=124, fit_mode="Crop", **kwargs):
         # Only the placed guides shape the output: grid layout, empty and pool
         # cells, and the blend UI state must not bust the cache. Same
         # placement rules as execute.
@@ -234,7 +260,7 @@ class H3MultiGuide(io.ComfyNode):
             # Nothing placed: the even-spread fallback reads every pool entry,
             # in cell order.
             placed = [(entry["name"], entry["crop"]) for entry in entries]
-        return (timeline_s2, match, timeline_frames if match else None, placed)
+        return (timeline_s2, fit_mode, match, timeline_frames if match else None, placed)
 
 
 def _mp_size(width, height, mp):

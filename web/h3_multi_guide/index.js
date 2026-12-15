@@ -32,6 +32,7 @@ const VALUES_WIDGET = "guide_images";
 const FRAMES_WIDGET = "timeline_frames";
 const BLEND_WIDGET = "timeline_blend";
 const S2_WIDGET = "timeline_s2";
+const FIT_WIDGET = "fit_mode";
 const MATCH_WIDGET = "match";
 
 const MIN_ROWS = 3;
@@ -45,8 +46,8 @@ const BUTTON_ROW_HEIGHT = 26;
 const BODY_MARGIN = 20;
 const COLUMN_WIDTH = 280;
 // Room for the grid plus a usable timeline: 3x the slot panel (Power Load
-// Video style clamp).
-const MIN_NODE_WIDTH = COLUMN_WIDTH * 3;
+// Video style clamp), plus a little extra for the header controls.
+const MIN_NODE_WIDTH = COLUMN_WIDTH * 3 + 80;
 // Header + a workable preview + the 64px track, so the timeline keeps its
 // ground even when the slot grid is at its 2x2 default.
 const TIMELINE_MIN_HEIGHT = 190;
@@ -1295,6 +1296,11 @@ function readMatch(node) {
     return widget ? Boolean(widget.value) : null;
 }
 
+function readFitMode(node) {
+    const widget = node.widgets?.find((w) => w.name === FIT_WIDGET);
+    return typeof widget?.value === "string" && widget.value ? widget.value : null;
+}
+
 app.registerExtension({
     name: "SA.H3MultiGuide",
 
@@ -1319,7 +1325,7 @@ app.registerExtension({
 
         // The guide_images and timeline controls are driven by the UI; hide
         // their native controls on the classic canvas.
-        for (const name of [VALUES_WIDGET, FRAMES_WIDGET, BLEND_WIDGET, S2_WIDGET, MATCH_WIDGET]) {
+        for (const name of [VALUES_WIDGET, FRAMES_WIDGET, BLEND_WIDGET, S2_WIDGET, FIT_WIDGET, MATCH_WIDGET]) {
             const widget = node.widgets?.find((w) => w.name === name);
             if (widget) {
                 widget.computeSize = () => [0, 0];
@@ -1355,6 +1361,11 @@ app.registerExtension({
             if (widget) widget.value = mode;
         };
         timeline.setS2Mode(readS2Mode(node) ?? "All");
+        timeline.onFit = (mode) => {
+            const widget = node.widgets?.find((w) => w.name === FIT_WIDGET);
+            if (widget) widget.value = mode;
+        };
+        timeline.setFitMode(readFitMode(node) ?? "Crop");
         timeline.onMatch = (match) => {
             const widget = node.widgets?.find((w) => w.name === MATCH_WIDGET);
             if (widget) widget.value = match;
@@ -1455,6 +1466,8 @@ app.registerExtension({
             if (blend != null) timeline.setBlend(blend);
             const s2Mode = readS2Mode(this);
             if (s2Mode != null) timeline.setS2Mode(s2Mode);
+            const fitMode = readFitMode(this);
+            if (fitMode != null) timeline.setFitMode(fitMode);
             const match = readMatch(this);
             if (match != null) timeline.setMatch(match);
             return result;

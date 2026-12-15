@@ -276,6 +276,20 @@
     padding: 0;
 }
 
+.qq-multi-timeline__s2 {
+    width: 34px;
+    padding: 0;
+}
+
+.qq-multi-timeline__fit {
+    width: 56px;
+    padding: 0;
+}
+
+.qq-multi-timeline__fit[data-fit="Expand"] {
+    border-color: var(--p-primary-color, #4f8edc);
+}
+
 .qq-multi-timeline__orient:hover {
     background: var(--comfy-menu-secondary-bg, #2f2f2f);
     border-color: var(--descrip-text, #999);
